@@ -2,6 +2,7 @@ package com.photobackup.app
 
 import com.photobackup.app.data.remote.BackupApiClient
 import com.photobackup.app.data.remote.CheckFileItemDto
+import com.photobackup.app.data.remote.UpdateDestinationRequest
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -103,5 +104,54 @@ class BackupApiClientTest {
         assertTrue(uploaded.verified)
         assertTrue(uploaded.safeToDelete)
         assertEquals(sha, uploaded.sha256)
+    }
+
+    @Test
+    fun updateAndDeleteDestinationSendPatchAndDeleteRequests() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "id": "pictures",
+                      "name": "Home Pictures",
+                      "path": "/home/jamal/Pictures",
+                      "organize_by": "year_month",
+                      "enabled": true,
+                      "file_count": 42,
+                      "total_bytes": 1024000
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val updated = api.updateDestination(
+            baseUrl = baseUrl,
+            token = "pb_test",
+            destinationId = "pictures",
+            request = UpdateDestinationRequest(
+                name = "Home Pictures",
+                path = "/home/jamal/Pictures",
+                organizeBy = "year_month",
+                enabled = true,
+            ),
+        )
+        assertEquals("Home Pictures", updated.name)
+        assertEquals("/home/jamal/Pictures", updated.path)
+
+        val patchReq = server.takeRequest()
+        assertEquals("PATCH", patchReq.method)
+        assertEquals("/api/v1/destinations/pictures", patchReq.path)
+        assertEquals("Bearer pb_test", patchReq.getHeader("Authorization"))
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        api.deleteDestination(baseUrl = baseUrl, token = "pb_test", destinationId = "pictures")
+
+        val delReq = server.takeRequest()
+        assertEquals("DELETE", delReq.method)
+        assertEquals("/api/v1/destinations/pictures", delReq.path)
     }
 }

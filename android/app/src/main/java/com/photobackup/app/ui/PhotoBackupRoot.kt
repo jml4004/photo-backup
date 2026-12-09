@@ -115,6 +115,8 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
                     onTestServer = viewModel::testServer,
                     onLoadDestinations = viewModel::loadDestinations,
                     onCreateDestination = viewModel::createRemoteDestination,
+                    onUpdateDestination = viewModel::updateRemoteDestination,
+                    onDeleteDestination = viewModel::deleteRemoteDestination,
                     onReindexDestination = viewModel::reindexRemoteDestination,
                 )
 

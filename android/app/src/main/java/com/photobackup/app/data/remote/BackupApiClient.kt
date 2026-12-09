@@ -90,6 +90,30 @@ class BackupApiClient(
         executeJson(req)
     }
 
+    suspend fun updateDestination(
+        baseUrl: String,
+        token: String,
+        destinationId: String,
+        request: UpdateDestinationRequest,
+    ): DestinationDto = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/destinations/$destinationId", token)
+            .patch(body)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun deleteDestination(
+        baseUrl: String,
+        token: String,
+        destinationId: String,
+    ) = withContext(Dispatchers.IO) {
+        val req = authedBuilder(baseUrl, "/api/v1/destinations/$destinationId", token)
+            .delete()
+            .build()
+        executeNoContent(req)
+    }
+
     suspend fun reindexDestination(
         baseUrl: String,
         token: String,
@@ -228,6 +252,18 @@ class BackupApiClient(
                 throw ApiException(response.code, code, msg)
             }
             return json.decodeFromString(raw)
+        }
+    }
+
+    private fun executeNoContent(request: Request) {
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val raw = response.body?.string().orEmpty()
+                val parsed = runCatching { json.decodeFromString<ApiErrorEnvelope>(raw) }.getOrNull()
+                val code = parsed?.error?.code ?: "http_${response.code}"
+                val msg = parsed?.error?.message ?: raw.ifBlank { response.message }
+                throw ApiException(response.code, code, msg)
+            }
         }
     }
 }

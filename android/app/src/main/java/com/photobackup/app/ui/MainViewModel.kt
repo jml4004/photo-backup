@@ -146,6 +146,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateRemoteDestination(
+        server: ServerProfileEntity,
+        destinationId: String,
+        name: String,
+        path: String,
+        organizeBy: String,
+        enabled: Boolean,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateRemoteDestination(server, destinationId, name, path, organizeBy, enabled)
+                .onSuccess { updated ->
+                    _banner.value = UiBanner("Updated destination '${updated.name}' (${updated.path})")
+                    loadDestinations(server)
+                }
+                .onFailure { err ->
+                    _banner.value = UiBanner("Failed to update destination: ${err.message}", isError = true)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteRemoteDestination(server: ServerProfileEntity, destinationId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteRemoteDestination(server, destinationId)
+                .onSuccess {
+                    _banner.value = UiBanner("Unregistered destination '$destinationId' (server files kept)")
+                    loadDestinations(server)
+                }
+                .onFailure { err ->
+                    _banner.value = UiBanner("Failed to delete destination: ${err.message}", isError = true)
+                }
+            _isBusy.value = false
+        }
+    }
+
     fun reindexRemoteDestination(server: ServerProfileEntity, destinationId: String) {
         viewModelScope.launch {
             _isBusy.value = true

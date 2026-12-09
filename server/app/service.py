@@ -60,20 +60,22 @@ class BackupService:
 
         self.db.initialize()
 
-        for seed in self.config.destinations:
-            if self.db.get_destination(seed.id) is not None:
-                continue
-            validated = validate_path_in_allowed_roots(
-                seed.path, self.config.storage.allowed_roots
-            )
-            validated.mkdir(parents=True, exist_ok=True)
-            self.db.create_destination(
-                dest_id=seed.id,
-                name=seed.name,
-                path=str(validated),
-                organize_by=seed.organize_by,
-                enabled=seed.enabled,
-            )
+        if self.db.get_meta("destinations_seeded") != "1":
+            for seed in self.config.destinations:
+                if self.db.get_destination(seed.id) is not None:
+                    continue
+                validated = validate_path_in_allowed_roots(
+                    seed.path, self.config.storage.allowed_roots
+                )
+                validated.mkdir(parents=True, exist_ok=True)
+                self.db.create_destination(
+                    dest_id=seed.id,
+                    name=seed.name,
+                    path=str(validated),
+                    organize_by=seed.organize_by,
+                    enabled=seed.enabled,
+                )
+            self.db.set_meta("destinations_seeded", "1")
 
         self.cleanup_expired_sessions()
 

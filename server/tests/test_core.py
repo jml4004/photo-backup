@@ -150,6 +150,11 @@ class BackupServerCoreTests(unittest.TestCase):
         with self.assertRaises(NotFoundError):
             self.service.get_destination_details("receipts")
 
+        # Deleting a seeded destination stays deleted across restarts
+        self.service.delete_destination("documents")
+        self.service.initialize()
+        self.assertEqual([d["id"] for d in self.service.list_destinations()], ["pictures"])
+
     def test_sanitize_relative_path_rejects_traversal(self) -> None:
         self.assertEqual(
             sanitize_relative_path("/work/2026/invoice.pdf", "fallback.pdf"),

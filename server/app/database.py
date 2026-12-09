@@ -68,6 +68,11 @@ class UploadSessionRecord:
 
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS server_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS destinations (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -156,6 +161,26 @@ class Database:
                 raise
             finally:
                 conn.close()
+
+    # ── Server Metadata ─────────────────────────────────────────────────────
+
+    def get_meta(self, key: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM server_meta WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return str(row["value"]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO server_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
 
     # ── Destinations ────────────────────────────────────────────────────────
 

@@ -51,14 +51,17 @@ cat > "${PKG_ROOT}/etc/photo-backup/config.yaml" <<'EOF'
 #   sudo systemctl restart photo-backup
 #
 # To point at an existing user directory (e.g. /home/youruser/Pictures):
-#   1. Add its parent folder to storage.allowed_roots and set destinations.pictures.path below.
+#   1. Add its parent folder (e.g. /home/youruser) to storage.allowed_roots below.
 #   2. Run `sudo systemctl edit photo-backup` and add:
 #        [Service]
 #        User=youruser
 #        Group=youruser
 #        ProtectHome=false
 #        ReadWritePaths=/var/lib/photo-backup /home/youruser/Pictures
-#   3. Run `sudo systemctl restart photo-backup` and `sudo photo-backup-admin reindex pictures`.
+#   3. Run:
+#        sudo systemctl restart photo-backup
+#        sudo photo-backup-admin update-destination pictures --path /home/youruser/Pictures
+#        sudo photo-backup-admin reindex pictures
 
 server:
   name: "Ubuntu Photo Backup"

@@ -36,7 +36,7 @@ sudo systemctl status photo-backup
 ```
 
 > **Using an existing folder like `/home/$USER/Pictures`?**
-> 1. Edit `/etc/photo-backup/config.yaml` to add `/home/$USER` under `storage.allowed_roots` and point the `pictures` destination path to `/home/$USER/Pictures`.
+> 1. Edit `/etc/photo-backup/config.yaml` to add `/home/$USER` under `storage.allowed_roots`.
 > 2. Run `sudo systemctl edit photo-backup` and add:
 >    ```ini
 >    [Service]
@@ -45,7 +45,12 @@ sudo systemctl status photo-backup
 >    ProtectHome=false
 >    ReadWritePaths=/var/lib/photo-backup /home/your_ubuntu_username/Pictures
 >    ```
-> 3. Run `sudo systemctl restart photo-backup && sudo photo-backup-admin reindex pictures`.
+> 3. Restart and point the `pictures` destination at your folder:
+>    ```bash
+>    sudo systemctl restart photo-backup
+>    sudo photo-backup-admin update-destination pictures --path /home/$USER/Pictures
+>    sudo photo-backup-admin reindex pictures
+>    ```
 
 ### Option 2: Install from Source with `deploy/install.sh`
 

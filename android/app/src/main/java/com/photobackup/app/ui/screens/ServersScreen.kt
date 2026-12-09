@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,11 +68,22 @@ fun ServersScreen(
         String,
         (DestinationDto) -> Unit,
     ) -> Unit,
+    onUpdateDestination: (
+        ServerProfileEntity,
+        String,
+        String,
+        String,
+        String,
+        Boolean,
+    ) -> Unit,
+    onDeleteDestination: (ServerProfileEntity, String) -> Unit,
     onReindexDestination: (ServerProfileEntity, String) -> Unit,
 ) {
     var editingServer by remember { mutableStateOf<ServerProfileEntity?>(null) }
     var showServerDialog by remember { mutableStateOf(false) }
     var creatingDestForServer by remember { mutableStateOf<ServerProfileEntity?>(null) }
+    var editingDestPair by remember { mutableStateOf<Pair<ServerProfileEntity, DestinationDto>?>(null) }
+    var deletingDestPair by remember { mutableStateOf<Pair<ServerProfileEntity, DestinationDto>?>(null) }
 
     Scaffold(
         floatingActionButton = {
@@ -201,7 +213,7 @@ fun ServersScreen(
                                         Spacer(Modifier.width(8.dp))
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                "${dest.name} (${dest.id})",
+                                                "${dest.name} (${dest.id})" + if (!dest.enabled) " [Disabled]" else "",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
                                             )
@@ -216,6 +228,18 @@ fun ServersScreen(
                                             onClick = { onReindexDestination(server, dest.id) },
                                         ) {
                                             Text("Reindex")
+                                        }
+                                        IconButton(
+                                            enabled = !isBusy,
+                                            onClick = { editingDestPair = server to dest },
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit destination")
+                                        }
+                                        IconButton(
+                                            enabled = !isBusy,
+                                            onClick = { deletingDestPair = server to dest },
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Remove destination")
                                         }
                                     }
                                 }
@@ -247,6 +271,43 @@ fun ServersScreen(
             onCreate = { id, label, path, organizeBy ->
                 onCreateDestination(srv, id, label, path, organizeBy) {}
                 creatingDestForServer = null
+            },
+        )
+    }
+
+    editingDestPair?.let { (srv, dest) ->
+        EditDestinationDialog(
+            serverName = srv.name,
+            destination = dest,
+            onDismiss = { editingDestPair = null },
+            onSave = { name, path, organizeBy, enabled ->
+                onUpdateDestination(srv, dest.id, name, path, organizeBy, enabled)
+                editingDestPair = null
+            },
+        )
+    }
+
+    deletingDestPair?.let { (srv, dest) ->
+        AlertDialog(
+            onDismissRequest = { deletingDestPair = null },
+            title = { Text("Remove Destination '${dest.name}'?") },
+            text = {
+                Text(
+                    "This unregisters '${dest.id}' from ${srv.name}. Existing backed-up files on the Ubuntu server disk (${dest.path}) will NOT be deleted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteDestination(srv, dest.id)
+                        deletingDestPair = null
+                    }
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingDestPair = null }) { Text("Cancel") }
             },
         )
     }
@@ -310,7 +371,7 @@ private fun ServerEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "Generate a token on Ubuntu using: manage.py create-token 'My Phone'",
+                    "Generate a token on Ubuntu using: sudo photo-backup-admin create-token 'My Phone'",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -422,6 +483,93 @@ fun CreateDestinationDialog(
                 onClick = { onCreate(id, label.ifBlank { id }, path, organizeBy) },
             ) {
                 Text("Create")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditDestinationDialog(
+    serverName: String,
+    destination: DestinationDto,
+    onDismiss: () -> Unit,
+    onSave: (name: String, path: String, organizeBy: String, enabled: Boolean) -> Unit,
+) {
+    var label by remember { mutableStateOf(destination.name) }
+    var path by remember { mutableStateOf(destination.path) }
+    var organizeBy by remember { mutableStateOf(destination.organizeBy) }
+    var enabled by remember { mutableStateOf(destination.enabled) }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val modes = listOf("preserve_subpath", "year_month", "year_month_day", "none")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit '${destination.id}' on $serverName") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Display Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = path,
+                    onValueChange = { path = it },
+                    label = { Text("Ubuntu Folder Path (inside allowed_roots)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ExposedDropdownMenuBox(
+                    expanded = menuExpanded,
+                    onExpandedChange = { menuExpanded = it },
+                ) {
+                    OutlinedTextField(
+                        value = organizeBy,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Folder Organization") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(menuExpanded) },
+                        modifier = Modifier
+                            .menuAnchor()
+                            .fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        modes.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode) },
+                                onClick = {
+                                    organizeBy = mode
+                                    menuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Enabled", modifier = Modifier.weight(1f))
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = label.isNotBlank() && path.isNotBlank(),
+                onClick = { onSave(label.trim(), path.trim(), organizeBy, enabled) },
+            ) {
+                Text("Save Changes")
             }
         },
         dismissButton = {

@@ -27,6 +27,7 @@ import com.photobackup.app.data.remote.InitUploadRequest
 import com.photobackup.app.data.remote.NetworkSnapshot
 import com.photobackup.app.data.remote.ReindexResponse
 import com.photobackup.app.data.remote.ServerInfoResponse
+import com.photobackup.app.data.remote.UpdateDestinationRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -208,6 +209,43 @@ class BackupRepository(
                     organizeBy = organizeBy,
                 ),
             )
+        }
+    }
+
+    suspend fun updateRemoteDestination(
+        server: ServerProfileEntity,
+        destinationId: String,
+        name: String,
+        path: String,
+        organizeBy: String,
+        enabled: Boolean,
+    ): Result<DestinationDto> = runCatching {
+        val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+        when (res) {
+            is EndpointResolution.Blocked -> throw IOException(res.reason)
+            is EndpointResolution.Ready -> api.updateDestination(
+                baseUrl = res.baseUrl,
+                token = server.apiToken,
+                destinationId = destinationId,
+                request = UpdateDestinationRequest(
+                    name = name.trim(),
+                    path = path.trim(),
+                    organizeBy = organizeBy,
+                    enabled = enabled,
+                ),
+            )
+        }
+    }
+
+    suspend fun deleteRemoteDestination(
+        server: ServerProfileEntity,
+        destinationId: String,
+    ): Result<Unit> = runCatching {
+        val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+        when (res) {
+            is EndpointResolution.Blocked -> throw IOException(res.reason)
+            is EndpointResolution.Ready ->
+                api.deleteDestination(res.baseUrl, server.apiToken, destinationId)
         }
     }
 

@@ -80,6 +80,14 @@ data class CreateDestinationRequest(
 )
 
 @Serializable
+data class UpdateDestinationRequest(
+    val name: String? = null,
+    val path: String? = null,
+    @SerialName("organize_by") val organizeBy: String? = null,
+    val enabled: Boolean? = null,
+)
+
+@Serializable
 data class ReindexResponse(
     @SerialName("destination_id") val destinationId: String,
     val scanned: Int,

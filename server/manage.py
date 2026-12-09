@@ -70,6 +70,33 @@ def cmd_add_destination(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update_destination(args: argparse.Namespace) -> int:
+    svc = _build_service(args.config)
+    enabled: bool | None = None
+    if args.enable:
+        enabled = True
+    elif args.disable:
+        enabled = False
+
+    updated = svc.update_destination(
+        args.id,
+        name=args.name,
+        path=args.path,
+        organize_by=args.organize_by,
+        enabled=enabled,
+        enforce_dynamic_flag=False,
+    )
+    print(json.dumps(updated, indent=2))
+    return 0
+
+
+def cmd_delete_destination(args: argparse.Namespace) -> int:
+    svc = _build_service(args.config)
+    svc.delete_destination(args.id, enforce_dynamic_flag=False)
+    print(f"Unregistered destination '{args.id}' (files on disk were NOT deleted).")
+    return 0
+
+
 def cmd_list_destinations(args: argparse.Namespace) -> int:
     svc = _build_service(args.config)
     dests = svc.list_destinations()
@@ -151,6 +178,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_add.add_argument("--disabled", action="store_true")
     p_add.set_defaults(func=cmd_add_destination)
+
+    p_upd = sub.add_parser("update-destination", help="Update an existing destination's path, name, or mode")
+    p_upd.add_argument("id", help="Existing destination slug ID (e.g. pictures)")
+    p_upd.add_argument("--name", default=None, help="New human-friendly name")
+    p_upd.add_argument("--path", default=None, help="New directory path (inside allowed_roots)")
+    p_upd.add_argument(
+        "--organize-by",
+        default=None,
+        choices=["none", "preserve_subpath", "year_month", "year_month_day"],
+    )
+    state_grp = p_upd.add_mutually_exclusive_group()
+    state_grp.add_argument("--enable", action="store_true", help="Enable this destination")
+    state_grp.add_argument("--disable", action="store_true", help="Disable this destination")
+    p_upd.set_defaults(func=cmd_update_destination)
+
+    p_del = sub.add_parser(
+        "delete-destination",
+        help="Unregister a destination (keeps all backed-up files on disk)",
+    )
+    p_del.add_argument("id", help="Destination slug ID to unregister")
+    p_del.set_defaults(func=cmd_delete_destination)
 
     p_ldest = sub.add_parser("list-destinations", help="List all backup destinations")
     p_ldest.set_defaults(func=cmd_list_destinations)
