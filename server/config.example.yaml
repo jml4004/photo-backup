@@ -1,0 +1,56 @@
+# Photo Backup Server Configuration
+# Copy to config.yaml (or /etc/photo-backup/config.yaml) and customize.
+# Environment variables can override key settings:
+#   PHOTO_BACKUP_CONFIG=/path/to/config.yaml
+#   PHOTO_BACKUP_HOST=0.0.0.0
+#   PHOTO_BACKUP_PORT=8000
+#   PHOTO_BACKUP_API_TOKEN=your-secret-token
+
+server:
+  name: "Ubuntu Photo Backup"
+  host: "0.0.0.0"
+  port: 8000
+  # Upload limits (bytes)
+  max_single_upload_bytes: 52428800      # 50 MiB for direct single-request uploads
+  chunk_size_bytes: 5242880              # 5 MiB recommended chunk size for resumable uploads
+  max_file_size_bytes: 10737418240       # 10 GiB hard cap per file
+  upload_session_ttl_hours: 24           # Incomplete chunked uploads expire after 24h
+
+security:
+  # Optional bootstrap API token (leave blank and create device tokens via `python3 manage.py create-token`)
+  bootstrap_token: ""
+  # Allow clients with valid tokens to create/update/delete destinations via API
+  allow_dynamic_destinations: true
+
+storage:
+  # SQLite metadata database (tracks destinations, SHA-256 hashes, tokens, upload sessions)
+  database_path: "./data/backup.db"
+  # Staging folder for in-progress (.part) and chunked uploads
+  staging_dir: "./data/staging"
+  # Allowed root directories on this Ubuntu server.
+  # Any destination created via config or API MUST reside inside one of these roots.
+  # Add your existing pictures directory or storage mount point here!
+  allowed_roots:
+    - "./data/backups"
+    # - "/home/ubuntu/Pictures"
+    # - "/mnt/storage"
+
+# Initial destinations seeded into the database on first startup.
+# You can add more at any time via the API or `python3 manage.py add-destination`.
+# organize_by options:
+#   - "preserve_subpath": mirrors the folder structure from the phone
+#   - "year_month": puts files into YYYY/MM/ based on file modified time
+#   - "year_month_day": puts files into YYYY/MM/DD/
+#   - "none": flat folder directly inside the destination path
+destinations:
+  - id: "pictures"
+    name: "Pictures"
+    path: "./data/backups/pictures"
+    organize_by: "year_month"
+    enabled: true
+
+  - id: "documents"
+    name: "Documents"
+    path: "./data/backups/documents"
+    organize_by: "preserve_subpath"
+    enabled: true

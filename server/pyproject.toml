@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photo-backup-server"
+version = "0.1.0"
+description = "Self-hosted 1-way photo and file backup server for Ubuntu with dynamic destinations and SHA-256 verification."
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "uvicorn[standard]>=0.30.0,<1.0.0",
+    "pydantic>=2.8.0,<3.0.0",
+    "python-multipart>=0.0.12,<1.0.0",
+    "PyYAML>=6.0.1,<7.0.0",
+    "aiofiles>=24.1.0,<25.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

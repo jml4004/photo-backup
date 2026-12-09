@@ -1,0 +1,232 @@
+package com.photobackup.app.data.remote
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
+import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.TimeUnit
+
+class ApiException(
+    val statusCode: Int,
+    val errorCode: String,
+    override val message: String,
+) : IOException("HTTP $statusCode [$errorCode]: $message")
+
+/**
+ * OkHttp-based client talking to the Python FastAPI Photo Backup Server.
+ */
+class BackupApiClient(
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val probeClient: OkHttpClient = defaultProbeClient(),
+    private val json: Json = defaultJson(),
+) {
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_STREAM = "application/octet-stream".toMediaType()
+
+        fun defaultJson(): Json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(180, TimeUnit.SECONDS)
+            .build()
+
+        fun defaultProbeClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .writeTimeout(2500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    suspend fun probeHealth(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val clean = baseUrl.trim().trimEnd('/')
+        if (clean.isEmpty()) return@withContext false
+        runCatching {
+            val req = Request.Builder()
+                .url("$clean/api/v1/health")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun getServerInfo(baseUrl: String, token: String): ServerInfoResponse =
+        withContext(Dispatchers.IO) {
+            val req = authedBuilder(baseUrl, "/api/v1/server/info", token).get().build()
+            executeJson(req)
+        }
+
+    suspend fun listDestinations(baseUrl: String, token: String): List<DestinationDto> =
+        withContext(Dispatchers.IO) {
+            val req = authedBuilder(baseUrl, "/api/v1/destinations", token).get().build()
+            executeJson<DestinationsListResponse>(req).destinations
+        }
+
+    suspend fun createDestination(
+        baseUrl: String,
+        token: String,
+        request: CreateDestinationRequest,
+    ): DestinationDto = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/destinations", token).post(body).build()
+        executeJson(req)
+    }
+
+    suspend fun reindexDestination(
+        baseUrl: String,
+        token: String,
+        destinationId: String,
+    ): ReindexResponse = withContext(Dispatchers.IO) {
+        val empty = ByteArray(0).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/destinations/$destinationId/reindex", token)
+            .post(empty)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun checkFiles(
+        baseUrl: String,
+        token: String,
+        items: List<CheckFileItemDto>,
+    ): List<CheckFileResultDto> = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(CheckFilesRequest(items)).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/backups/check", token).post(body).build()
+        executeJson<CheckFilesResponse>(req).results
+    }
+
+    /**
+     * Streams a single file directly via multipart/form-data without buffering it in RAM.
+     */
+    suspend fun uploadDirect(
+        baseUrl: String,
+        token: String,
+        destinationId: String,
+        filename: String,
+        relativePath: String,
+        sha256: String,
+        sizeBytes: Long,
+        modifiedAtSec: Double?,
+        deviceId: String,
+        openStream: () -> InputStream,
+    ): UploadResultDto = withContext(Dispatchers.IO) {
+        val streamingBody = object : RequestBody() {
+            override fun contentType() = OCTET_STREAM
+            override fun contentLength(): Long = sizeBytes
+            override fun writeTo(sink: BufferedSink) {
+                openStream().use { input ->
+                    sink.writeAll(input.source())
+                }
+            }
+        }
+
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("destination_id", destinationId)
+            .addFormDataPart("relative_path", relativePath)
+            .addFormDataPart("sha256", sha256)
+            .addFormDataPart("device_id", deviceId)
+            .apply {
+                if (modifiedAtSec != null) {
+                    addFormDataPart("modified_at", modifiedAtSec.toString())
+                }
+            }
+            .addFormDataPart("file", filename, streamingBody)
+            .build()
+
+        val req = authedBuilder(baseUrl, "/api/v1/backups/upload", token)
+            .post(multipart)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun initChunkedUpload(
+        baseUrl: String,
+        token: String,
+        request: InitUploadRequest,
+    ): InitUploadResponse = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/backups/uploads/init", token).post(body).build()
+        executeJson(req)
+    }
+
+    suspend fun getUploadSessionStatus(
+        baseUrl: String,
+        token: String,
+        uploadId: String,
+    ): UploadSessionStatusResponse = withContext(Dispatchers.IO) {
+        val req = authedBuilder(baseUrl, "/api/v1/backups/uploads/$uploadId", token).get().build()
+        executeJson(req)
+    }
+
+    suspend fun uploadChunk(
+        baseUrl: String,
+        token: String,
+        uploadId: String,
+        offset: Long,
+        chunkBytes: ByteArray,
+        length: Int = chunkBytes.size,
+    ): ChunkAckResponse = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/api/v1/backups/uploads/$uploadId/chunk"
+            .toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("offset", offset.toString())
+            .build()
+
+        val body = chunkBytes.toRequestBody(OCTET_STREAM, 0, length)
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .put(body)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun completeChunkedUpload(
+        baseUrl: String,
+        token: String,
+        uploadId: String,
+    ): UploadResultDto = withContext(Dispatchers.IO) {
+        val empty = ByteArray(0).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/backups/uploads/$uploadId/complete", token)
+            .post(empty)
+            .build()
+        executeJson(req)
+    }
+
+    private fun authedBuilder(baseUrl: String, path: String, token: String): Request.Builder {
+        val clean = baseUrl.trim().trimEnd('/')
+        return Request.Builder()
+            .url("$clean$path")
+            .header("Authorization", "Bearer ${token.trim()}")
+    }
+
+    private inline fun <reified T> executeJson(request: Request): T {
+        httpClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val parsed = runCatching { json.decodeFromString<ApiErrorEnvelope>(raw) }.getOrNull()
+                val code = parsed?.error?.code ?: "http_${response.code}"
+                val msg = parsed?.error?.message ?: raw.ifBlank { response.message }
+                throw ApiException(response.code, code, msg)
+            }
+            return json.decodeFromString(raw)
+        }
+    }
+}

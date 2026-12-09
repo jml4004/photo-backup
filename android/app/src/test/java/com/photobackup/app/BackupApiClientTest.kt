@@ -1,0 +1,107 @@
+package com.photobackup.app
+
+import com.photobackup.app.data.remote.BackupApiClient
+import com.photobackup.app.data.remote.CheckFileItemDto
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.ByteArrayInputStream
+
+class BackupApiClientTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var api: BackupApiClient
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        api = BackupApiClient()
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+    }
+
+    @Test
+    fun checkAndDirectUploadParseServerResponses() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val sha = "1".repeat(64)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "results": [
+                        {
+                          "destination_id": "pictures",
+                          "sha256": "$sha",
+                          "relative_path": "IMG_1.jpg",
+                          "status": "needs_upload",
+                          "safe_to_delete": false,
+                          "stored_path": null
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val checkResults = api.checkFiles(
+            baseUrl = baseUrl,
+            token = "pb_test",
+            items = listOf(CheckFileItemDto("pictures", sha, "IMG_1.jpg", "IMG_1.jpg", 12)),
+        )
+        assertEquals(1, checkResults.size)
+        assertEquals("needs_upload", checkResults[0].status)
+
+        val req1 = server.takeRequest()
+        assertEquals("Bearer pb_test", req1.getHeader("Authorization"))
+        assertEquals("/api/v1/backups/check", req1.path)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "status": "uploaded",
+                      "verified": true,
+                      "safe_to_delete": true,
+                      "destination_id": "pictures",
+                      "sha256": "$sha",
+                      "size_bytes": 12,
+                      "stored_path": "/srv/pictures/2026/03/IMG_1.jpg"
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val payload = "hello-photos".toByteArray()
+        val uploaded = api.uploadDirect(
+            baseUrl = baseUrl,
+            token = "pb_test",
+            destinationId = "pictures",
+            filename = "IMG_1.jpg",
+            relativePath = "IMG_1.jpg",
+            sha256 = sha,
+            sizeBytes = payload.size.toLong(),
+            modifiedAtSec = 1700000000.0,
+            deviceId = "Pixel_9",
+            openStream = { ByteArrayInputStream(payload) },
+        )
+
+        assertEquals("uploaded", uploaded.status)
+        assertTrue(uploaded.verified)
+        assertTrue(uploaded.safeToDelete)
+        assertEquals(sha, uploaded.sha256)
+    }
+}

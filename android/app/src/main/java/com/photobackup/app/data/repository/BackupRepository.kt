@@ -1,0 +1,572 @@
+package com.photobackup.app.data.repository
+
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
+import com.photobackup.app.data.local.AppDatabase
+import com.photobackup.app.data.local.BackupLogEntity
+import com.photobackup.app.data.local.BackupLogStatus
+import com.photobackup.app.data.local.BackupRuleEntity
+import com.photobackup.app.data.local.NetworkMode
+import com.photobackup.app.data.local.ServerProfileEntity
+import com.photobackup.app.data.local.SyncedFileEntity
+import com.photobackup.app.data.remote.BackupApiClient
+import com.photobackup.app.data.remote.CheckFileItemDto
+import com.photobackup.app.data.remote.CreateDestinationRequest
+import com.photobackup.app.data.remote.DestinationDto
+import com.photobackup.app.data.remote.EndpointResolution
+import com.photobackup.app.data.remote.EndpointResolver
+import com.photobackup.app.data.remote.InitUploadRequest
+import com.photobackup.app.data.remote.NetworkSnapshot
+import com.photobackup.app.data.remote.ReindexResponse
+import com.photobackup.app.data.remote.ServerInfoResponse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.security.MessageDigest
+
+data class RuleSyncSummary(
+    val ruleId: Long,
+    val ruleName: String,
+    val uploaded: Int = 0,
+    val duplicates: Int = 0,
+    val deletedLocal: Int = 0,
+    val skippedAlreadySynced: Int = 0,
+    val failed: Int = 0,
+    val blockedReason: String? = null,
+) {
+    fun toDisplayString(): String {
+        if (blockedReason != null) return blockedReason
+        val parts = mutableListOf<String>()
+        if (uploaded > 0) parts += "$uploaded uploaded"
+        if (duplicates > 0) parts += "$duplicates already on server"
+        if (deletedLocal > 0) parts += "$deletedLocal cleaned up"
+        if (failed > 0) parts += "$failed failed"
+        return if (parts.isEmpty()) "Up to date" else parts.joinToString(" • ")
+    }
+}
+
+/**
+ * Pure, unit-testable helper functions for file filtering, relative path building,
+ * and strict post-backup deletion safety.
+ */
+object BackupSafetyRules {
+    fun shouldSkipFilename(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return true
+        if (trimmed.startsWith(".")) return true
+        if (trimmed.endsWith(".tmp", ignoreCase = true) || trimmed.endsWith(".part", ignoreCase = true)) {
+            return true
+        }
+        return false
+    }
+
+    fun buildRelativePath(prefix: String, filename: String): String {
+        val cleanPrefix = prefix.trim().trim('/')
+        val cleanName = filename.trim().trim('/')
+        return if (cleanPrefix.isEmpty()) cleanName else "$cleanPrefix/$cleanName"
+    }
+
+    fun canSafelyDeleteLocalFile(
+        deleteAfterBackupEnabled: Boolean,
+        serverVerified: Boolean,
+        serverSafeToDelete: Boolean,
+        localSha256: String,
+        serverSha256: String,
+    ): Boolean {
+        if (!deleteAfterBackupEnabled) return false
+        if (!serverVerified || !serverSafeToDelete) return false
+        if (localSha256.length != 64) return false
+        return localSha256.equals(serverSha256, ignoreCase = true)
+    }
+}
+
+private data class LocalDocumentItem(
+    val uri: Uri,
+    val filename: String,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+)
+
+class BackupRepository(
+    private val context: Context,
+    private val db: AppDatabase,
+    private val api: BackupApiClient,
+) {
+    private val resolver = EndpointResolver { url -> api.probeHealth(url) }
+
+    val serversFlow: Flow<List<ServerProfileEntity>> = db.serverProfileDao().observeAll()
+    val rulesFlow: Flow<List<BackupRuleEntity>> = db.backupRuleDao().observeAll()
+    val logsFlow: Flow<List<BackupLogEntity>> = db.backupLogDao().observeRecent(200)
+
+    // ── Servers & Destinations ──────────────────────────────────────────────
+
+    suspend fun saveServer(server: ServerProfileEntity): Long =
+        if (server.id == 0L) db.serverProfileDao().insert(server)
+        else {
+            db.serverProfileDao().update(server)
+            server.id
+        }
+
+    suspend fun deleteServer(server: ServerProfileEntity) = db.serverProfileDao().delete(server)
+
+    suspend fun saveRule(rule: BackupRuleEntity): Long =
+        if (rule.id == 0L) db.backupRuleDao().insert(rule)
+        else {
+            db.backupRuleDao().update(rule)
+            rule.id
+        }
+
+    suspend fun deleteRule(rule: BackupRuleEntity) = db.backupRuleDao().delete(rule)
+
+    suspend fun clearLogs() = db.backupLogDao().clearAll()
+
+    fun persistFolderPermission(treeUri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+        }.onFailure {
+            // Fall back to read-only permission if provider denies write
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+    }
+
+    fun getCurrentNetworkSnapshot(): NetworkSnapshot {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val active = cm.activeNetwork ?: return NetworkSnapshot(false, isWifi = false, isCellular = false)
+        val caps = cm.getNetworkCapabilities(active)
+            ?: return NetworkSnapshot(false, isWifi = false, isCellular = false)
+        val connected = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        return NetworkSnapshot(isConnected = connected, isWifi = wifi, isCellular = cellular)
+    }
+
+    private fun isDeviceCharging(): Boolean {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        return bm.isCharging
+    }
+
+    suspend fun resolveReachableUrl(
+        server: ServerProfileEntity,
+        mode: NetworkMode = NetworkMode.WIFI_AND_CELLULAR_REMOTE,
+    ): EndpointResolution = resolver.resolve(server, mode, getCurrentNetworkSnapshot())
+
+    suspend fun testServerConnection(server: ServerProfileEntity): Result<Pair<String, ServerInfoResponse>> =
+        runCatching {
+            val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+            when (res) {
+                is EndpointResolution.Blocked -> throw IOException(res.reason)
+                is EndpointResolution.Ready -> {
+                    val info = api.getServerInfo(res.baseUrl, server.apiToken)
+                    res.baseUrl to info
+                }
+            }
+        }
+
+    suspend fun fetchDestinations(server: ServerProfileEntity): Result<List<DestinationDto>> =
+        runCatching {
+            val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+            when (res) {
+                is EndpointResolution.Blocked -> throw IOException(res.reason)
+                is EndpointResolution.Ready -> api.listDestinations(res.baseUrl, server.apiToken)
+            }
+        }
+
+    suspend fun createRemoteDestination(
+        server: ServerProfileEntity,
+        id: String,
+        name: String,
+        path: String,
+        organizeBy: String,
+    ): Result<DestinationDto> = runCatching {
+        val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+        when (res) {
+            is EndpointResolution.Blocked -> throw IOException(res.reason)
+            is EndpointResolution.Ready -> api.createDestination(
+                baseUrl = res.baseUrl,
+                token = server.apiToken,
+                request = CreateDestinationRequest(
+                    id = id.trim().lowercase(),
+                    name = name.trim(),
+                    path = path.trim(),
+                    organizeBy = organizeBy,
+                ),
+            )
+        }
+    }
+
+    suspend fun reindexRemoteDestination(
+        server: ServerProfileEntity,
+        destinationId: String,
+    ): Result<ReindexResponse> = runCatching {
+        val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+        when (res) {
+            is EndpointResolution.Blocked -> throw IOException(res.reason)
+            is EndpointResolution.Ready ->
+                api.reindexDestination(res.baseUrl, server.apiToken, destinationId)
+        }
+    }
+
+    // ── Core 1-Way Backup Sync Engine ───────────────────────────────────────
+
+    suspend fun syncAllEnabledRules(
+        onProgress: (suspend (message: String) -> Unit)? = null,
+    ): List<RuleSyncSummary> {
+        val rules = db.backupRuleDao().getEnabledRules()
+        val summaries = mutableListOf<RuleSyncSummary>()
+        for (rule in rules) {
+            summaries += syncRule(rule.id, onProgress)
+        }
+        db.backupLogDao().trimOld(500)
+        return summaries
+    }
+
+    suspend fun syncRule(
+        ruleId: Long,
+        onProgress: (suspend (message: String) -> Unit)? = null,
+    ): RuleSyncSummary = withContext(Dispatchers.IO) {
+        val rule = db.backupRuleDao().getById(ruleId)
+            ?: return@withContext RuleSyncSummary(ruleId, "Unknown", blockedReason = "Rule not found.")
+
+        val server = db.serverProfileDao().getById(rule.serverId)
+            ?: return@withContext RuleSyncSummary(rule.id, rule.name, blockedReason = "Server not found.")
+
+        if (rule.requireCharging && !isDeviceCharging()) {
+            val summary = RuleSyncSummary(rule.id, rule.name, blockedReason = "Waiting for charger")
+            db.backupRuleDao().updateSyncStatus(rule.id, System.currentTimeMillis(), summary.toDisplayString())
+            return@withContext summary
+        }
+
+        val network = getCurrentNetworkSnapshot()
+        val resolution = resolver.resolve(server, rule.networkMode, network)
+        val baseUrl = when (resolution) {
+            is EndpointResolution.Blocked -> {
+                val summary = RuleSyncSummary(rule.id, rule.name, blockedReason = resolution.reason)
+                db.backupRuleDao().updateSyncStatus(rule.id, System.currentTimeMillis(), summary.toDisplayString())
+                return@withContext summary
+            }
+            is EndpointResolution.Ready -> resolution.baseUrl
+        }
+
+        val serverInfo = runCatching { api.getServerInfo(baseUrl, server.apiToken) }.getOrElse { err ->
+            val msg = "Server auth/info error: ${err.message}"
+            logEvent(rule, "*", BackupLogStatus.FAILED, msg)
+            db.backupRuleDao().updateSyncStatus(rule.id, System.currentTimeMillis(), msg)
+            return@withContext RuleSyncSummary(rule.id, rule.name, failed = 1, blockedReason = msg)
+        }
+
+        val treeUri = Uri.parse(rule.sourceTreeUri)
+        val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
+        if (rootDoc == null || !rootDoc.canRead()) {
+            val msg = "Folder permission lost. Re-select folder in rule settings."
+            logEvent(rule, rule.sourceFolderDisplay, BackupLogStatus.FAILED, msg)
+            db.backupRuleDao().updateSyncStatus(rule.id, System.currentTimeMillis(), msg)
+            return@withContext RuleSyncSummary(rule.id, rule.name, failed = 1, blockedReason = msg)
+        }
+
+        onProgress?.invoke("Scanning ${rule.name}...")
+        val items = collectDocuments(rootDoc, prefix = "", recursive = rule.includeSubfolders)
+
+        var uploaded = 0
+        var duplicates = 0
+        var deletedLocal = 0
+        var skippedAlreadySynced = 0
+        var failed = 0
+        val deviceId = "${Build.MANUFACTURER}-${Build.MODEL}".replace(" ", "_")
+
+        for ((index, item) in items.withIndex()) {
+            val cached = db.syncedFileDao().findByUri(rule.id, item.uri.toString())
+            val unchangedCache = cached != null &&
+                cached.sizeBytes == item.sizeBytes &&
+                cached.lastModifiedMs == item.lastModifiedMs
+
+            if (unchangedCache && !rule.deleteAfterBackup) {
+                skippedAlreadySynced++
+                continue
+            }
+
+            onProgress?.invoke("${rule.name}: ${index + 1}/${items.size} (${item.filename})")
+
+            try {
+                val localSha = computeSha256(context.contentResolver, item.uri)
+                val checkResp = api.checkFiles(
+                    baseUrl = baseUrl,
+                    token = server.apiToken,
+                    items = listOf(
+                        CheckFileItemDto(
+                            destinationId = rule.destinationId,
+                            sha256 = localSha,
+                            filename = item.filename,
+                            relativePath = item.relativePath,
+                            sizeBytes = item.sizeBytes,
+                        )
+                    ),
+                ).firstOrNull()
+
+                val verifiedOnServer: Boolean
+                val safeToDelete: Boolean
+                val serverSha: String
+                val remotePath: String
+
+                if (checkResp != null && checkResp.status == "already_backed_up" && checkResp.safeToDelete) {
+                    verifiedOnServer = true
+                    safeToDelete = true
+                    serverSha = checkResp.sha256
+                    remotePath = checkResp.storedPath.orEmpty()
+                    duplicates++
+                    logEvent(rule, item.relativePath, BackupLogStatus.DUPLICATE, "Already backed up on server")
+                } else {
+                    val result = uploadItem(
+                        baseUrl = baseUrl,
+                        token = server.apiToken,
+                        rule = rule,
+                        item = item,
+                        localSha = localSha,
+                        deviceId = deviceId,
+                        maxSingleUploadBytes = serverInfo.limits.maxSingleUploadBytes,
+                        chunkSizeBytes = serverInfo.limits.chunkSizeBytes,
+                    )
+                    verifiedOnServer = result.verified
+                    safeToDelete = result.safeToDelete
+                    serverSha = result.sha256
+                    remotePath = result.storedPath
+                    if (result.status == "duplicate") {
+                        duplicates++
+                        logEvent(rule, item.relativePath, BackupLogStatus.DUPLICATE, "Deduplicated on server")
+                    } else {
+                        uploaded++
+                        logEvent(rule, item.relativePath, BackupLogStatus.UPLOADED, "Verified & saved to ${rule.destinationId}")
+                    }
+                }
+
+                var wasDeleted = false
+                if (BackupSafetyRules.canSafelyDeleteLocalFile(
+                        deleteAfterBackupEnabled = rule.deleteAfterBackup,
+                        serverVerified = verifiedOnServer,
+                        serverSafeToDelete = safeToDelete,
+                        localSha256 = localSha,
+                        serverSha256 = serverSha,
+                    )
+                ) {
+                    wasDeleted = deleteDocumentSafely(item.uri)
+                    if (wasDeleted) {
+                        deletedLocal++
+                        logEvent(rule, item.relativePath, BackupLogStatus.DELETED_LOCAL, "Removed local copy after SHA-256 verification")
+                    } else {
+                        logEvent(rule, item.relativePath, BackupLogStatus.FAILED, "Backed up safely, but Android denied local deletion")
+                    }
+                }
+
+                db.syncedFileDao().upsert(
+                    SyncedFileEntity(
+                        id = cached?.id ?: 0L,
+                        ruleId = rule.id,
+                        documentUri = item.uri.toString(),
+                        relativePath = item.relativePath,
+                        sizeBytes = item.sizeBytes,
+                        lastModifiedMs = item.lastModifiedMs,
+                        sha256 = localSha,
+                        remoteStoredPath = remotePath,
+                        deletedLocally = wasDeleted,
+                    )
+                )
+            } catch (e: Exception) {
+                failed++
+                logEvent(rule, item.relativePath, BackupLogStatus.FAILED, e.message ?: "Upload failed")
+            }
+        }
+
+        val summary = RuleSyncSummary(
+            ruleId = rule.id,
+            ruleName = rule.name,
+            uploaded = uploaded,
+            duplicates = duplicates,
+            deletedLocal = deletedLocal,
+            skippedAlreadySynced = skippedAlreadySynced,
+            failed = failed,
+        )
+        db.backupRuleDao().updateSyncStatus(rule.id, System.currentTimeMillis(), summary.toDisplayString())
+        summary
+    }
+
+    private suspend fun uploadItem(
+        baseUrl: String,
+        token: String,
+        rule: BackupRuleEntity,
+        item: LocalDocumentItem,
+        localSha: String,
+        deviceId: String,
+        maxSingleUploadBytes: Long,
+        chunkSizeBytes: Long,
+    ) = if (item.sizeBytes <= maxSingleUploadBytes) {
+        api.uploadDirect(
+            baseUrl = baseUrl,
+            token = token,
+            destinationId = rule.destinationId,
+            filename = item.filename,
+            relativePath = item.relativePath,
+            sha256 = localSha,
+            sizeBytes = item.sizeBytes,
+            modifiedAtSec = if (item.lastModifiedMs > 0) item.lastModifiedMs / 1000.0 else null,
+            deviceId = deviceId,
+            openStream = {
+                context.contentResolver.openInputStream(item.uri)
+                    ?: throw IOException("Cannot open file stream for ${item.filename}")
+            },
+        )
+    } else {
+        uploadChunkedItem(
+            baseUrl = baseUrl,
+            token = token,
+            rule = rule,
+            item = item,
+            localSha = localSha,
+            deviceId = deviceId,
+            defaultChunkSize = chunkSizeBytes,
+        )
+    }
+
+    private suspend fun uploadChunkedItem(
+        baseUrl: String,
+        token: String,
+        rule: BackupRuleEntity,
+        item: LocalDocumentItem,
+        localSha: String,
+        deviceId: String,
+        defaultChunkSize: Long,
+    ) = run {
+        val init = api.initChunkedUpload(
+            baseUrl = baseUrl,
+            token = token,
+            request = InitUploadRequest(
+                destinationId = rule.destinationId,
+                filename = item.filename,
+                relativePath = item.relativePath,
+                expectedSize = item.sizeBytes,
+                expectedSha256 = localSha,
+                modifiedAt = if (item.lastModifiedMs > 0) item.lastModifiedMs / 1000.0 else null,
+                deviceId = deviceId,
+            ),
+        )
+        if (init.status == "already_backed_up" && init.safeToDelete) {
+            return@run com.photobackup.app.data.remote.UploadResultDto(
+                status = "duplicate",
+                verified = true,
+                safeToDelete = true,
+                destinationId = rule.destinationId,
+                sha256 = localSha,
+                sizeBytes = item.sizeBytes,
+                storedPath = init.storedPath.orEmpty(),
+            )
+        }
+        val uploadId = init.uploadId ?: throw IOException("Server did not return an upload_id.")
+        val chunkBytes = init.chunkSizeBytes.coerceIn(256 * 1024L, defaultChunkSize.coerceAtLeast(1024 * 1024L)).toInt()
+        val buffer = ByteArray(chunkBytes)
+        var offset = 0L
+
+        context.contentResolver.openInputStream(item.uri)?.use { stream ->
+            while (true) {
+                val read = readFully(stream, buffer)
+                if (read <= 0) break
+                api.uploadChunk(
+                    baseUrl = baseUrl,
+                    token = token,
+                    uploadId = uploadId,
+                    offset = offset,
+                    chunkBytes = buffer,
+                    length = read,
+                )
+                offset += read
+            }
+        } ?: throw IOException("Cannot open file stream for ${item.filename}")
+
+        api.completeChunkedUpload(baseUrl, token, uploadId)
+    }
+
+    private fun readFully(stream: java.io.InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val count = stream.read(buffer, total, buffer.size - total)
+            if (count == -1) break
+            total += count
+        }
+        return total
+    }
+
+    private fun collectDocuments(
+        dir: DocumentFile,
+        prefix: String,
+        recursive: Boolean,
+    ): List<LocalDocumentItem> {
+        val result = mutableListOf<LocalDocumentItem>()
+        for (child in dir.listFiles()) {
+            val name = child.name ?: continue
+            if (BackupSafetyRules.shouldSkipFilename(name)) continue
+            if (child.isDirectory) {
+                if (recursive) {
+                    val nextPrefix = BackupSafetyRules.buildRelativePath(prefix, name)
+                    result += collectDocuments(child, nextPrefix, recursive = true)
+                }
+            } else if (child.isFile) {
+                result += LocalDocumentItem(
+                    uri = child.uri,
+                    filename = name,
+                    relativePath = BackupSafetyRules.buildRelativePath(prefix, name),
+                    sizeBytes = child.length(),
+                    lastModifiedMs = child.lastModified(),
+                )
+            }
+        }
+        return result
+    }
+
+    private fun computeSha256(resolver: ContentResolver, uri: Uri): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(256 * 1024)
+        resolver.openInputStream(uri)?.use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                digest.update(buf, 0, read)
+            }
+        } ?: throw IOException("Unable to read file for SHA-256 calculation.")
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun deleteDocumentSafely(uri: Uri): Boolean =
+        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            .getOrDefault(false)
+
+    private suspend fun logEvent(
+        rule: BackupRuleEntity,
+        filename: String,
+        status: BackupLogStatus,
+        message: String,
+    ) {
+        db.backupLogDao().insert(
+            BackupLogEntity(
+                ruleId = rule.id,
+                ruleName = rule.name,
+                filename = filename,
+                status = status,
+                message = message,
+            )
+        )
+    }
+}

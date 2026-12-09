@@ -1,0 +1,28 @@
+[Unit]
+Description=Photo Backup Server (FastAPI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Change User/Group if you want the service to write into an existing user's folder (e.g. /home/jamal/Pictures)
+User=photobackup
+Group=photobackup
+WorkingDirectory=/opt/photo-backup
+Environment="PHOTO_BACKUP_CONFIG=/etc/photo-backup/config.yaml"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/opt/photo-backup/.venv/bin/python /opt/photo-backup/run.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# Add any external backup directories here (e.g. /home/ubuntu/Pictures /mnt/storage)
+ReadWritePaths=/var/lib/photo-backup
+
+[Install]
+WantedBy=multi-user.target

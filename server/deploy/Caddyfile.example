@@ -1,0 +1,10 @@
+# Example Caddyfile for automatic HTTPS remote internet access.
+# Install Caddy on Ubuntu: https://caddyserver.com/docs/install
+# Replace backup.example.com with your domain pointing to your Ubuntu server.
+
+backup.example.com {
+    # Allow large photo/video uploads without buffering delays
+    reverse_proxy 127.0.0.1:8000 {
+        flush_interval -1
+    }
+}
