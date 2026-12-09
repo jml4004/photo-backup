@@ -38,6 +38,25 @@ jobs:
       - name: Run full pytest suite (including FastAPI HTTP integration tests)
         run: pytest -v
 
+      - name: Build Ubuntu .deb package
+        run: |
+          bash deploy/build-deb.sh
+          dpkg-deb --info dist/photo-backup-server_*_all.deb
+
+      - name: Upload Ubuntu .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: photo-backup-server-deb
+          path: server/dist/photo-backup-server_*_all.deb
+          retention-days: 30
+
+      - name: Attach .deb to GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: server/dist/photo-backup-server_*_all.deb
+          generate_release_notes: true
+
   android-build:
     name: Android Unit Tests & Debug APK
     runs-on: ubuntu-latest

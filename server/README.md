@@ -14,16 +14,51 @@ Self-hosted, 1-way backup API server designed for automatic Android photo and do
 
 ## Quick Start on Ubuntu (with `systemd`)
 
+### Option 1: Install the `.deb` Package (Recommended)
+
+Download `photo-backup-server_<version>_all.deb` from GitHub Actions (`photo-backup-server-deb` artifact) or GitHub Releases (or build it locally with `bash deploy/build-deb.sh`), then install:
+
+```bash
+sudo apt install ./photo-backup-server_0.1.0_all.deb
+```
+
+This sets up `/opt/photo-backup`, `/etc/photo-backup/config.yaml` (preserved on upgrades), the `photo-backup.service` systemd unit, and the `photo-backup-admin` CLI command:
+
+```bash
+# Create an API token for your Android phone
+sudo photo-backup-admin create-token "My Android Phone"
+
+# Index existing photos so your phone skips duplicates
+sudo photo-backup-admin reindex pictures
+
+# Check server status
+sudo systemctl status photo-backup
+```
+
+> **Using an existing folder like `/home/$USER/Pictures`?**
+> 1. Edit `/etc/photo-backup/config.yaml` to add `/home/$USER` under `storage.allowed_roots` and point the `pictures` destination path to `/home/$USER/Pictures`.
+> 2. Run `sudo systemctl edit photo-backup` and add:
+>    ```ini
+>    [Service]
+>    User=your_ubuntu_username
+>    Group=your_ubuntu_username
+>    ProtectHome=false
+>    ReadWritePaths=/var/lib/photo-backup /home/your_ubuntu_username/Pictures
+>    ```
+> 3. Run `sudo systemctl restart photo-backup && sudo photo-backup-admin reindex pictures`.
+
+### Option 2: Install from Source with `deploy/install.sh`
+
 Copy the `server/` directory to your Ubuntu server, then run the installer.
 
-### Option A: Point directly at your existing Ubuntu Pictures folder
+#### Point directly at your existing Ubuntu Pictures folder
 
 ```bash
 cd server
 sudo SERVICE_USER=$USER PICTURES_DIR=/home/$USER/Pictures bash deploy/install.sh
 ```
 
-### Option B: Use the dedicated `photobackup` system user
+#### Use the dedicated `photobackup` system user
 
 ```bash
 cd server
