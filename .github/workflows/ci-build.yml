@@ -49,7 +49,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -60,10 +60,21 @@ jobs:
           gradle-version: "8.10.2"
 
       - name: Run Android JVM unit tests
-        run: gradle testDebugUnitTest --stacktrace
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --stacktrace --console=plain 2>&1 | tee /tmp/gradle-test.log
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace --console=plain 2>&1 | tee /tmp/gradle-build.log
+
+      - name: Emit Gradle failure diagnostics
+        if: failure()
+        run: |
+          grep -E "(^e: |FAILURE:|What went wrong:|> |Exception|FAILED)" /tmp/gradle-test.log /tmp/gradle-build.log 2>/dev/null | tail -n 25 | while IFS= read -r line; do
+            echo "::error::${line}"
+          done
 
       - name: Rename APK for download
         run: |
