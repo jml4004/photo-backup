@@ -122,8 +122,11 @@ if [[ "${EUID}" -eq 0 ]]; then
   SVC_USER="$(systemctl show -p User --value photo-backup.service 2>/dev/null || true)"
   SVC_USER="${SVC_USER:-photobackup}"
   if id -u "${SVC_USER}" >/dev/null 2>&1; then
+    if command -v runuser >/dev/null 2>&1; then
+      exec runuser -u "${SVC_USER}" -- env "PHOTO_BACKUP_CONFIG=${CONFIG_FILE}" "${PYTHON_BIN}" "${MANAGE_PY}" "$@"
+    fi
     exec su -s /bin/bash "${SVC_USER}" -c 'PHOTO_BACKUP_CONFIG="$1" exec "$2" "$3" "${@:4}"' -- \
-      "${CONFIG_FILE}" "${PYTHON_BIN}" "${MANAGE_PY}" "$@"
+      photo-backup-admin "${CONFIG_FILE}" "${PYTHON_BIN}" "${MANAGE_PY}" "$@"
   fi
 fi
 
