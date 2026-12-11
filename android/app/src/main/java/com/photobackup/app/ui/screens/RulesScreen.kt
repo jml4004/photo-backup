@@ -1,6 +1,11 @@
 package com.photobackup.app.ui.screens
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +54,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,8 +62,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.photobackup.app.data.local.BackupRuleEntity
 import com.photobackup.app.data.local.NetworkMode
 import com.photobackup.app.data.local.ServerProfileEntity
@@ -92,6 +102,20 @@ fun RulesScreen(
 ) {
     var editingRule by remember { mutableStateOf<BackupRuleEntity?>(null) }
     var showRuleDialog by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasAllFilesAccess by remember { mutableStateOf(isAllFilesAccessGranted()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = isAllFilesAccessGranted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(
         floatingActionButton = {
@@ -154,6 +178,36 @@ fun RulesScreen(
                             syncProgressText?.let {
                                 Spacer(Modifier.height(4.dp))
                                 Text(it, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (rules.any { it.deleteAfterBackup } && !hasAllFilesAccess) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text(
+                                text = "All Files Access Recommended",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Android 11+ can block auto-deleting photos taken by the Camera app unless All Files Access is granted.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Button(onClick = { openAllFilesAccessSettings(context) }) {
+                                Text("Grant All Files Access")
                             }
                         }
                     }
@@ -555,6 +609,16 @@ private fun RuleEditorDialog(
                     }
                     Switch(checked = deleteAfterBackup, onCheckedChange = { deleteAfterBackup = it })
                 }
+
+                if (deleteAfterBackup && !isAllFilesAccessGranted()) {
+                    val dialogContext = LocalContext.current
+                    OutlinedButton(
+                        onClick = { openAllFilesAccessSettings(dialogContext) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Grant All Files Access (for reliable delete)")
+                    }
+                }
             }
         },
         confirmButton = {
@@ -601,5 +665,22 @@ private fun RuleEditorDialog(
                 showNewDestDialog = false
             },
         )
+    }
+}
+
+private fun isAllFilesAccessGranted(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+private fun openAllFilesAccessSettings(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    val appSpecific = Intent(
+        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    runCatching { context.startActivity(appSpecific) }.onFailure {
+        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(fallback) }
     }
 }

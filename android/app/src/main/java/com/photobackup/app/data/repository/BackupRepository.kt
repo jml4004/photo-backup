@@ -3,11 +3,13 @@ package com.photobackup.app.data.repository
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.photobackup.app.data.local.AppDatabase
@@ -31,6 +33,7 @@ import com.photobackup.app.data.remote.UpdateDestinationRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -87,6 +90,33 @@ object BackupSafetyRules {
         if (!serverVerified || !serverSafeToDelete) return false
         if (localSha256.length != 64) return false
         return localSha256.equals(serverSha256, ignoreCase = true)
+    }
+
+    /**
+     * Converts an ExternalStorageProvider SAF document ID (e.g. "primary:DCIM/Camera/IMG.jpg")
+     * into an absolute filesystem path for fallback deletion when MANAGE_EXTERNAL_STORAGE is granted.
+     */
+    fun resolveExternalStoragePath(documentId: String, primaryRootPath: String): String? {
+        val colonIdx = documentId.indexOf(':')
+        if (colonIdx <= 0) return null
+        val volume = documentId.substring(0, colonIdx).trim()
+        val relPath = documentId.substring(colonIdx + 1).trim().trimStart('/')
+        if (relPath.contains('\u0000')) return null
+        if (relPath.split('/').any { it == ".." }) return null
+
+        val cleanRoot = primaryRootPath.trimEnd('/')
+        return when {
+            volume.equals("primary", ignoreCase = true) -> {
+                if (relPath.isEmpty()) cleanRoot else "$cleanRoot/$relPath"
+            }
+            volume.equals("home", ignoreCase = true) -> {
+                if (relPath.isEmpty()) "$cleanRoot/Documents" else "$cleanRoot/Documents/$relPath"
+            }
+            volume.all { it.isLetterOrDigit() || it == '-' || it == '_' } -> {
+                if (relPath.isEmpty()) "/storage/$volume" else "/storage/$volume/$relPath"
+            }
+            else -> null
+        }
     }
 }
 
@@ -407,7 +437,12 @@ class BackupRepository(
                         deletedLocal++
                         logEvent(rule, item.relativePath, BackupLogStatus.DELETED_LOCAL, "Removed local copy after SHA-256 verification")
                     } else {
-                        logEvent(rule, item.relativePath, BackupLogStatus.FAILED, "Backed up safely, but Android denied local deletion")
+                        val hint = if (!hasAllFilesAccess()) {
+                            "Backed up safely, but Android denied local deletion (grant All Files Access in Rules tab)"
+                        } else {
+                            "Backed up safely, but Android denied local deletion"
+                        }
+                        logEvent(rule, item.relativePath, BackupLogStatus.FAILED, hint)
                     }
                 }
 
@@ -587,9 +622,39 @@ class BackupRepository(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun deleteDocumentSafely(uri: Uri): Boolean =
-        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
-            .getOrDefault(false)
+    fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    private fun deleteDocumentSafely(uri: Uri): Boolean {
+        // 1. Standard SAF deletion (works when provider grants write/delete on this item)
+        val deletedViaContract = runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, uri)
+        }.getOrDefault(false)
+        if (deletedViaContract) return true
+
+        // 2. DocumentFile fallback
+        val deletedViaDocFile = runCatching {
+            DocumentFile.fromSingleUri(context, uri)?.delete() == true
+        }.getOrDefault(false)
+        if (deletedViaDocFile) return true
+
+        // 3. Direct filesystem fallback when All Files Access (MANAGE_EXTERNAL_STORAGE) is granted
+        if (!hasAllFilesAccess()) return false
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return false
+        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
+        val resolvedPath = BackupSafetyRules.resolveExternalStoragePath(docId, primaryRoot) ?: return false
+
+        val file = File(resolvedPath)
+        if (!file.exists() || !file.isFile) return false
+        val deletedDirectly = runCatching { file.delete() }.getOrDefault(false)
+        if (deletedDirectly) {
+            // Notify MediaStore so Gallery apps immediately drop the deleted photo
+            runCatching {
+                MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+            }
+        }
+        return deletedDirectly
+    }
 
     private suspend fun logEvent(
         rule: BackupRuleEntity,

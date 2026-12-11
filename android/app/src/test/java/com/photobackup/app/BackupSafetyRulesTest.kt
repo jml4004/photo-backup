@@ -3,6 +3,7 @@ package com.photobackup.app
 import com.photobackup.app.data.repository.BackupSafetyRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,6 +76,43 @@ class BackupSafetyRulesTest {
                 localSha256 = validSha,
                 serverSha256 = "b".repeat(64),
             )
+        )
+    }
+
+    @Test
+    fun resolvesExternalStorageSafDocumentIdsSafely() {
+        assertEquals(
+            "/storage/emulated/0/DCIM/Camera/IMG_001.jpg",
+            BackupSafetyRules.resolveExternalStoragePath(
+                "primary:DCIM/Camera/IMG_001.jpg",
+                "/storage/emulated/0",
+            ),
+        )
+        assertEquals(
+            "/storage/emulated/0/Documents/Receipts/inv.pdf",
+            BackupSafetyRules.resolveExternalStoragePath(
+                "home:Receipts/inv.pdf",
+                "/storage/emulated/0",
+            ),
+        )
+        assertEquals(
+            "/storage/1234-5678/DCIM/Photo.jpg",
+            BackupSafetyRules.resolveExternalStoragePath(
+                "1234-5678:DCIM/Photo.jpg",
+                "/storage/emulated/0",
+            ),
+        )
+        assertNull(
+            BackupSafetyRules.resolveExternalStoragePath(
+                "primary:../secret.txt",
+                "/storage/emulated/0",
+            ),
+        )
+        assertNull(
+            BackupSafetyRules.resolveExternalStoragePath(
+                "invalid_no_colon",
+                "/storage/emulated/0",
+            ),
         )
     }
 }
