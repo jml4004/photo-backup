@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
+import sqlite3
 from typing import Any, Iterator
 
 from fastapi import Depends, FastAPI, File, Form, Header, Query, Request, UploadFile, status
@@ -58,6 +60,8 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
     app.state.auth = auth_manager
     app.state.service = service
 
+    logger = logging.getLogger("photo_backup")
+
     @app.exception_handler(BackupError)
     async def backup_error_handler(_request: Request, exc: BackupError) -> JSONResponse:
         return JSONResponse(
@@ -66,6 +70,32 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
                 "error": {
                     "code": exc.code,
                     "message": exc.message,
+                }
+            },
+        )
+
+    @app.exception_handler(OSError)
+    async def os_error_handler(_request: Request, exc: OSError) -> JSONResponse:
+        logger.exception("Filesystem error while handling request")
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "code": "storage_error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                }
+            },
+        )
+
+    @app.exception_handler(sqlite3.Error)
+    async def sqlite_error_handler(_request: Request, exc: sqlite3.Error) -> JSONResponse:
+        logger.exception("Database error while handling request")
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "code": "database_error",
+                    "message": f"{type(exc).__name__}: {exc}",
                 }
             },
         )

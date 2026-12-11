@@ -184,9 +184,23 @@ case "${1:-}" in
     /opt/photo-backup/.venv/bin/pip install --upgrade pip -q
     /opt/photo-backup/.venv/bin/pip install -r /opt/photo-backup/requirements.txt -q
 
-    chown -R photobackup:photobackup /opt/photo-backup /var/lib/photo-backup
+    SVC_USER="photobackup"
+    SVC_GROUP="photobackup"
+    if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+      systemctl daemon-reload || true
+      DETECTED_USER="$(systemctl show -p User --value photo-backup.service 2>/dev/null || true)"
+      DETECTED_GROUP="$(systemctl show -p Group --value photo-backup.service 2>/dev/null || true)"
+      if [[ -n "${DETECTED_USER}" ]] && id -u "${DETECTED_USER}" >/dev/null 2>&1; then
+        SVC_USER="${DETECTED_USER}"
+      fi
+      if [[ -n "${DETECTED_GROUP}" ]] && getent group "${DETECTED_GROUP}" >/dev/null 2>&1; then
+        SVC_GROUP="${DETECTED_GROUP}"
+      fi
+    fi
+
+    chown -R "${SVC_USER}:${SVC_GROUP}" /opt/photo-backup /var/lib/photo-backup
     if [[ -f /etc/photo-backup/config.yaml ]]; then
-      chown root:photobackup /etc/photo-backup/config.yaml
+      chown root:"${SVC_GROUP}" /etc/photo-backup/config.yaml
       chmod 0640 /etc/photo-backup/config.yaml
     fi
 

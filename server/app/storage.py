@@ -137,10 +137,11 @@ def atomic_commit_file(
         # Fast path when staging and destination are on the same filesystem
         os.replace(staged_file, final_path)
     except OSError:
-        # Cross-filesystem move: copy to sibling hidden temp file, then atomically replace
+        # Cross-filesystem move: copy bytes only (avoid copy2 chmod/copystat failures on
+        # NTFS/exFAT/SMB/shared mounts), then preserve mtime best-effort and atomically replace.
         sibling_tmp = final_path.parent / f".{final_path.name}.{uuid.uuid4().hex}.tmp"
         try:
-            shutil.copy2(staged_file, sibling_tmp)
+            shutil.copyfile(staged_file, sibling_tmp)
             if modified_at is not None and modified_at > 0:
                 try:
                     os.utime(sibling_tmp, (modified_at, modified_at))
