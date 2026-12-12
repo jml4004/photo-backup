@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import struct
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -29,11 +30,30 @@ from app.errors import (
     UnauthorizedError,
 )
 from app.service import BackupService
-from app.storage import sanitize_relative_path
+from app.storage import extract_filename_timestamp, sanitize_relative_path
 
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def make_jpeg_with_exif_date(exif_date: str) -> bytes:
+    """Build a minimal valid JPEG containing an APP1 EXIF DateTimeOriginal tag."""
+    dt_bytes = exif_date.encode("ascii") + b"\x00"  # 20 bytes for "YYYY:MM:DD HH:MM:SS\0"
+    # TIFF header (little-endian): II, 42, IFD0 offset = 8
+    # IFD0 at 8: 1 entry (ExifIFD pointer 0x8769 -> offset 26), next IFD = 0
+    # ExifIFD at 26: 1 entry (DateTimeOriginal 0x9003 -> offset 44), next IFD = 0
+    # Value at 44: dt_bytes
+    ifd0 = struct.pack("<H", 1) + struct.pack("<HHII", 0x8769, 4, 1, 26) + struct.pack("<I", 0)
+    exif_ifd = (
+        struct.pack("<H", 1)
+        + struct.pack("<HHII", 0x9003, 2, len(dt_bytes), 44)
+        + struct.pack("<I", 0)
+    )
+    tiff = b"II" + struct.pack("<HI", 42, 8) + ifd0 + exif_ifd + dt_bytes
+    app1_payload = b"Exif\x00\x00" + tiff
+    app1 = b"\xff\xe1" + struct.pack(">H", len(app1_payload) + 2) + app1_payload
+    return b"\xff\xd8" + app1 + b"\xff\xd9"
 
 
 class BackupServerCoreTests(unittest.TestCase):
@@ -362,6 +382,74 @@ class BackupServerCoreTests(unittest.TestCase):
         summary2 = self.service.reindex_destination("pictures")
         self.assertEqual(summary2["newly_indexed"], 0)
         self.assertEqual(summary2["already_indexed"], 1)
+
+    def test_organize_existing_files_with_exif_filename_and_mtime(self) -> None:
+        self.assertIsNotNone(extract_filename_timestamp("IMG_20240715_143022.jpg"))
+        self.assertIsNotNone(extract_filename_timestamp("IMG-20220109-WA0001.jpg"))
+        self.assertIsNone(extract_filename_timestamp("vacation_photo.jpg"))
+
+        dest = self.service.create_destination(
+            dest_id="jellyfin",
+            name="Jellyfin Photos",
+            path="jellyfin_photos",
+            organize_by="year_month_day",
+        )
+        root = Path(dest["path"])
+
+        # 1. JPEG with EXIF DateTimeOriginal = 2021:05:19 (even though mtime is 2026)
+        exif_photo = root / "unsorted" / "family.jpg"
+        exif_photo.parent.mkdir(parents=True, exist_ok=True)
+        exif_bytes = make_jpeg_with_exif_date("2021:05:19 08:15:00")
+        exif_photo.write_bytes(exif_bytes)
+
+        # 2. Video with filename date 2023-11-04
+        vid_file = root / "VID_20231104_190000.mp4"
+        vid_bytes = b"fake-mp4-video-content"
+        vid_file.write_bytes(vid_bytes)
+
+        # 3. Loose file with no EXIF / filename date -> falls back to mtime (2020-02-10)
+        mtime_file = root / "scan.png"
+        mtime_bytes = b"fake-png-scan"
+        mtime_file.write_bytes(mtime_bytes)
+        mtime_2020 = datetime(2020, 2, 10, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+        os.utime(mtime_file, (mtime_2020, mtime_2020))
+
+        # Dry run previews moves without modifying disk
+        dry = self.service.organize_destination("jellyfin", dry_run=True)
+        self.assertEqual(dry["scanned"], 3)
+        self.assertEqual(dry["moved"], 3)
+        self.assertEqual(len(dry["planned_moves"]), 3)
+        self.assertTrue(exif_photo.is_file())
+
+        # Real run moves files, updates SQLite, and prunes empty 'unsorted' dir
+        real = self.service.organize_destination("jellyfin", dry_run=False, prune_empty_dirs=True)
+        self.assertEqual(real["moved"], 3)
+        self.assertEqual(real["errors"], 0)
+        self.assertEqual(real["pruned_dirs"], 1)
+        self.assertFalse(exif_photo.exists())
+        self.assertFalse((root / "unsorted").exists())
+
+        expected_exif = root / "2021" / "05" / "19" / "family.jpg"
+        expected_vid = root / "2023" / "11" / "04" / "VID_20231104_190000.mp4"
+        expected_mtime = root / "2020" / "02" / "10" / "scan.png"
+        self.assertTrue(expected_exif.is_file())
+        self.assertTrue(expected_vid.is_file())
+        self.assertTrue(expected_mtime.is_file())
+
+        # Phone pre-check sees all 3 as already_backed_up & safe_to_delete!
+        chk = self.service.check_files(
+            [
+                {"destination_id": "jellyfin", "sha256": sha256_bytes(exif_bytes)},
+                {"destination_id": "jellyfin", "sha256": sha256_bytes(vid_bytes)},
+                {"destination_id": "jellyfin", "sha256": sha256_bytes(mtime_bytes)},
+            ]
+        )
+        self.assertTrue(all(item["status"] == "already_backed_up" and item["safe_to_delete"] for item in chk))
+
+        # Running organize a second time reports all 3 already_organized
+        second = self.service.organize_destination("jellyfin")
+        self.assertEqual(second["moved"], 0)
+        self.assertEqual(second["already_organized"], 3)
 
     # ── Config File Loading ─────────────────────────────────────────────────
 

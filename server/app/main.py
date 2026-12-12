@@ -183,6 +183,21 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
     ) -> dict[str, Any]:
         return service.reindex_destination(dest_id)
 
+    @app.post("/api/v1/destinations/{dest_id}/organize", tags=["destinations"])
+    def organize_destination(
+        dest_id: str,
+        dry_run: bool = Query(default=False),
+        prune_empty_dirs: bool = Query(default=False),
+        use_mtime_only: bool = Query(default=False),
+        _ctx: AuthContext = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return service.organize_destination(
+            dest_id,
+            dry_run=dry_run,
+            prune_empty_dirs=prune_empty_dirs,
+            use_mtime_only=use_mtime_only,
+        )
+
     # ── Backups: Pre-check, Direct Upload, Chunked/Resumable Upload ─────────
 
     @app.post("/api/v1/backups/check", tags=["backups"])

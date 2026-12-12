@@ -125,6 +125,18 @@ def cmd_reindex(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_organize(args: argparse.Namespace) -> int:
+    svc = _build_service(args.config)
+    summary = svc.organize_destination(
+        args.dest_id,
+        dry_run=args.dry_run,
+        prune_empty_dirs=args.prune_empty_dirs,
+        use_mtime_only=args.use_mtime_only,
+    )
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     svc = _build_service(args.config)
     print(json.dumps(svc.get_server_info(), indent=2))
@@ -210,6 +222,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_reidx.add_argument("dest_id", nargs="?", default=None, help="Destination ID to reindex")
     p_reidx.add_argument("--all", action="store_true", help="Reindex all configured destinations")
     p_reidx.set_defaults(func=cmd_reindex)
+
+    p_org = sub.add_parser(
+        "organize",
+        help="Sort existing files in a destination into its configured date folders (e.g. YYYY/MM/DD/) and update the index",
+    )
+    p_org.add_argument("dest_id", help="Destination ID to organize (e.g. jellyfin-photos)")
+    p_org.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview planned moves without modifying any files or database records",
+    )
+    p_org.add_argument(
+        "--prune-empty-dirs",
+        action="store_true",
+        help="Remove empty folders left behind after moving files",
+    )
+    p_org.add_argument(
+        "--use-mtime-only",
+        action="store_true",
+        help="Use only file modified time instead of EXIF Date Taken / filename dates",
+    )
+    p_org.set_defaults(func=cmd_organize)
 
     p_stat = sub.add_parser("status", help="Show server info, limits, disk usage, and stats")
     p_stat.set_defaults(func=cmd_status)

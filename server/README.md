@@ -31,6 +31,10 @@ sudo photo-backup-admin create-token "My Android Phone"
 # Index existing photos so your phone skips duplicates
 sudo photo-backup-admin reindex pictures
 
+# Optional: sort pre-existing loose photos into YYYY/MM/DD/ folders (preview first with --dry-run)
+sudo photo-backup-admin organize pictures --dry-run
+sudo photo-backup-admin organize pictures --prune-empty-dirs
+
 # Check server status
 sudo systemctl status photo-backup
 ```

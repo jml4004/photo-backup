@@ -37,6 +37,8 @@ from app.storage import (
     compute_destination_path,
     get_disk_usage,
     hash_file,
+    resolve_collision_free_path,
+    resolve_file_sort_timestamp,
     sanitize_relative_path,
     validate_path_in_allowed_roots,
     validate_sha256,
@@ -308,6 +310,156 @@ class BackupService:
             "newly_indexed": newly_indexed,
             "already_indexed": already_indexed,
             "errors": errors,
+        }
+
+    def organize_destination(
+        self,
+        dest_id: str,
+        *,
+        dry_run: bool = False,
+        prune_empty_dirs: bool = False,
+        use_mtime_only: bool = False,
+    ) -> dict[str, Any]:
+        """Reorganize existing files in a destination into its configured organize_by layout
+        (e.g. YYYY/MM/DD/) and update SQLite index paths without overwriting any files.
+        """
+        dest = self.db.get_destination(dest_id)
+        if dest is None:
+            raise NotFoundError(f"Destination '{dest_id}' not found.")
+
+        root = Path(dest.path).resolve()
+        if not root.is_dir():
+            raise NotFoundError(f"Destination directory does not exist on disk: {root}")
+
+        if dest.organize_by == "preserve_subpath":
+            return {
+                "destination_id": dest.id,
+                "organize_by": dest.organize_by,
+                "dry_run": dry_run,
+                "scanned": 0,
+                "moved": 0,
+                "already_organized": 0,
+                "skipped_duplicates": 0,
+                "pruned_dirs": 0,
+                "errors": 0,
+                "error_details": [],
+                "planned_moves": [],
+                "note": "Destination uses preserve_subpath; nothing to reorganize.",
+            }
+
+        # Collect files upfront so moves do not disturb os.walk traversal
+        discovered: list[Path] = []
+        for dirpath, _, filenames in os.walk(root):
+            for fname in filenames:
+                if fname.startswith(".") and fname.endswith(".tmp"):
+                    continue
+                full_path = Path(dirpath) / fname
+                if not full_path.is_file() or full_path.is_symlink():
+                    continue
+                discovered.append(full_path)
+
+        scanned = len(discovered)
+        moved = 0
+        already_organized = 0
+        skipped_duplicates = 0
+        errors = 0
+        error_details: list[dict[str, str]] = []
+        planned_moves: list[dict[str, str]] = []
+
+        for full_path in discovered:
+            try:
+                st = full_path.stat()
+                sort_ts = resolve_file_sort_timestamp(full_path, use_mtime_only=use_mtime_only)
+                target_path = compute_destination_path(
+                    root, dest.organize_by, Path(full_path.name), sort_ts
+                )
+
+                if full_path.resolve() == target_path.resolve():
+                    already_organized += 1
+                    if not dry_run:
+                        existing_by_path = self.db.get_file_by_stored_path(dest.id, str(full_path))
+                        if existing_by_path is None or existing_by_path.size_bytes != st.st_size:
+                            digest, size_bytes = hash_file(full_path)
+                            rel = full_path.relative_to(root).as_posix()
+                            self.db.record_backed_up_file(
+                                destination_id=dest.id,
+                                sha256=digest,
+                                size_bytes=size_bytes,
+                                original_filename=full_path.name,
+                                relative_path=rel,
+                                stored_path=str(full_path),
+                                modified_at=st.st_mtime,
+                                device_id="server-organize",
+                            )
+                    continue
+
+                digest, size_bytes = hash_file(full_path)
+
+                # If target already exists with identical content, skip to avoid creating _1 duplicates
+                if target_path.exists() and target_path.is_file():
+                    target_digest, _ = hash_file(target_path)
+                    if target_digest == digest:
+                        skipped_duplicates += 1
+                        continue
+
+                final_path = resolve_collision_free_path(target_path)
+
+                if dry_run:
+                    moved += 1
+                    if len(planned_moves) < 100:
+                        planned_moves.append(
+                            {
+                                "from": str(full_path),
+                                "to": str(final_path),
+                            }
+                        )
+                    continue
+
+                final_path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(full_path, final_path)
+
+                rel = final_path.relative_to(root).as_posix()
+                self.db.record_backed_up_file(
+                    destination_id=dest.id,
+                    sha256=digest,
+                    size_bytes=size_bytes,
+                    original_filename=final_path.name,
+                    relative_path=rel,
+                    stored_path=str(final_path),
+                    modified_at=st.st_mtime,
+                    device_id="server-organize",
+                )
+                moved += 1
+            except OSError as exc:
+                errors += 1
+                if len(error_details) < 25:
+                    error_details.append({"path": str(full_path), "error": str(exc)})
+
+        pruned_dirs = 0
+        if prune_empty_dirs and not dry_run:
+            for dirpath, dirnames, filenames in os.walk(root, topdown=False):
+                current = Path(dirpath).resolve()
+                if current == root:
+                    continue
+                try:
+                    if not any(current.iterdir()):
+                        current.rmdir()
+                        pruned_dirs += 1
+                except OSError:
+                    pass
+
+        return {
+            "destination_id": dest.id,
+            "organize_by": dest.organize_by,
+            "dry_run": dry_run,
+            "scanned": scanned,
+            "moved": moved,
+            "already_organized": already_organized,
+            "skipped_duplicates": skipped_duplicates,
+            "pruned_dirs": pruned_dirs,
+            "errors": errors,
+            "error_details": error_details,
+            "planned_moves": planned_moves,
         }
 
     # ── Verification & Pre-Check ────────────────────────────────────────────
