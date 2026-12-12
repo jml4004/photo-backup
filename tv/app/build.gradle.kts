@@ -16,6 +16,18 @@ android {
         versionName = "0.2.0"
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("SIGNING_KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank() && file(ksPath).isFile) {
+            getByName("debug") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")?.ifBlank { "android" } ?: "android"
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")?.ifBlank { "photobackup" } ?: "photobackup"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")?.ifBlank { "android" } ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false

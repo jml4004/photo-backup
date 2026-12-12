@@ -20,3 +20,5 @@ tv/local.properties
 tv/dist/
 *.iml
 .idea/
+*.jks
+*.keystore
