@@ -475,20 +475,38 @@ class Database:
         extensions: tuple[str, ...],
         order: str = "random",
         limit: int = 50,
+        offset: int = 0,
     ) -> list[BackedUpFileRecord]:
         like_clauses = " OR ".join("LOWER(original_filename) LIKE ?" for _ in extensions)
-        params: list[object] = [destination_id, *[f"%{ext}" for ext in extensions], limit]
+        params: list[object] = [destination_id, *[f"%{ext}" for ext in extensions], limit, offset]
         order_sql = "RANDOM()" if order == "random" else "COALESCE(modified_at, 0) DESC, id DESC"
         sql = f"""
             SELECT * FROM backed_up_files
             WHERE destination_id = ?
               AND ({like_clauses})
             ORDER BY {order_sql}
-            LIMIT ?
+            LIMIT ? OFFSET ?
         """
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [self._row_to_file(r) for r in rows]
+
+    def count_photos_for_destination(
+        self,
+        destination_id: str,
+        *,
+        extensions: tuple[str, ...],
+    ) -> int:
+        like_clauses = " OR ".join("LOWER(original_filename) LIKE ?" for _ in extensions)
+        params: list[object] = [destination_id, *[f"%{ext}" for ext in extensions]]
+        sql = f"""
+            SELECT COUNT(*) AS cnt FROM backed_up_files
+            WHERE destination_id = ?
+              AND ({like_clauses})
+        """
+        with self._connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+            return int(row["cnt"])
 
     def list_files(
         self,

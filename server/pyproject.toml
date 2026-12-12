@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photo-backup-server"
-version = "0.2.0"
+version = "0.2.1"
 description = "Self-hosted 1-way photo and file backup server for Ubuntu with dynamic destinations and SHA-256 verification."
 requires-python = ">=3.10"
 dependencies = [
@@ -14,6 +14,7 @@ dependencies = [
     "python-multipart>=0.0.12,<1.0.0",
     "PyYAML>=6.0.1,<7.0.0",
     "aiofiles>=24.1.0,<25.0.0",
+    "Pillow>=10.0.0,<12.0.0",
 ]
 
 [project.optional-dependencies]

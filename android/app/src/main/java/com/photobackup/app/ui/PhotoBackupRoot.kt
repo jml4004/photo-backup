@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -25,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.photobackup.app.ui.screens.ActivityScreen
+import com.photobackup.app.ui.screens.GalleryScreen
 import com.photobackup.app.ui.screens.RulesScreen
 import com.photobackup.app.ui.screens.ServersScreen
 
@@ -39,6 +41,7 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
     val syncProgressText by viewModel.syncProgressText.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val banner by viewModel.banner.collectAsStateWithLifecycle()
+    val galleryState by viewModel.galleryState.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -57,7 +60,8 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
                     Text(
                         when (selectedTab) {
                             0 -> "Backup Rules"
-                            1 -> "Ubuntu Servers"
+                            1 -> "Server Gallery"
+                            2 -> "Ubuntu Servers"
                             else -> "Activity Logs"
                         }
                     )
@@ -76,12 +80,18 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.CloudQueue, contentDescription = "Servers") },
-                    label = { Text("Servers") },
+                    icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery") },
+                    label = { Text("Gallery") },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.CloudQueue, contentDescription = "Servers") },
+                    label = { Text("Servers") },
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.History, contentDescription = "Activity") },
                     label = { Text("Activity") },
                 )
@@ -106,7 +116,17 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
                     onCreateDestination = viewModel::createRemoteDestination,
                 )
 
-                1 -> ServersScreen(
+                1 -> GalleryScreen(
+                    servers = servers,
+                    destinationsByServer = destinationsByServer,
+                    galleryState = galleryState,
+                    isBusy = isBusy,
+                    onLoadDestinations = viewModel::loadDestinations,
+                    onLoadGallery = viewModel::loadGallery,
+                    onSavePhotoToPhone = viewModel::saveGalleryPhotoToPhone,
+                )
+
+                2 -> ServersScreen(
                     servers = servers,
                     destinationsByServer = destinationsByServer,
                     isBusy = isBusy,

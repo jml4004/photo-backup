@@ -126,6 +126,55 @@ class BackupApiClient(
         executeJson(req)
     }
 
+    suspend fun listDestinationPhotos(
+        baseUrl: String,
+        token: String,
+        destinationId: String,
+        order: String = "newest",
+        limit: Int = 60,
+        offset: Int = 0,
+    ): DestinationPhotosResponse = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trim().trimEnd('/')}/api/v1/destinations/$destinationId/photos"
+            .toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("order", if (order == "random") "random" else "newest")
+            .addQueryParameter("limit", limit.coerceIn(1, 200).toString())
+            .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${token.trim()}")
+            .get()
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun downloadFileBytes(
+        baseUrl: String,
+        token: String,
+        relativeOrAbsoluteUrl: String,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val fullUrl = if (
+            relativeOrAbsoluteUrl.startsWith("http://") || relativeOrAbsoluteUrl.startsWith("https://")
+        ) {
+            relativeOrAbsoluteUrl
+        } else {
+            "$cleanBase/${relativeOrAbsoluteUrl.trimStart('/')}"
+        }
+        val req = Request.Builder()
+            .url(fullUrl)
+            .header("Authorization", "Bearer ${token.trim()}")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw ApiException(response.code, "http_${response.code}", response.message)
+            }
+            response.body?.bytes() ?: throw IOException("Empty response body")
+        }
+    }
+
     suspend fun checkFiles(
         baseUrl: String,
         token: String,

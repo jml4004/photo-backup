@@ -175,3 +175,25 @@ data class UploadSessionStatusResponse(
     @SerialName("expected_size") val expectedSize: Long,
     @SerialName("expires_at") val expiresAt: String,
 )
+
+@Serializable
+data class RemotePhotoDto(
+    val id: Long,
+    @SerialName("destination_id") val destinationId: String,
+    val filename: String,
+    @SerialName("relative_path") val relativePath: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0,
+    @SerialName("modified_at") val modifiedAt: Double? = null,
+    @SerialName("uploaded_at") val uploadedAt: String = "",
+    @SerialName("content_url") val contentUrl: String,
+    @SerialName("thumbnail_url") val thumbnailUrl: String = "",
+)
+
+@Serializable
+data class DestinationPhotosResponse(
+    @SerialName("destination_id") val destinationId: String,
+    @SerialName("total_count") val totalCount: Int = 0,
+    val offset: Int = 0,
+    val limit: Int = 50,
+    val photos: List<RemotePhotoDto> = emptyList(),
+)

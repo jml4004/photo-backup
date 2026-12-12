@@ -163,11 +163,13 @@ def test_tv_screensaver_photos_and_content_api(client: TestClient) -> None:
     assert up.status_code == 200
 
     photos_resp = client.get(
-        "/api/v1/destinations/pictures/photos?order=random&limit=10",
+        "/api/v1/destinations/pictures/photos?order=newest&limit=10&offset=0",
         headers=AUTH_HEADERS,
     )
     assert photos_resp.status_code == 200
-    photos = photos_resp.json()["photos"]
+    body = photos_resp.json()
+    assert body["total_count"] == 1
+    photos = body["photos"]
     assert len(photos) == 1
     assert photos[0]["filename"] == "tv_test.jpg"
 
@@ -175,3 +177,7 @@ def test_tv_screensaver_photos_and_content_api(client: TestClient) -> None:
     assert content_resp.status_code == 200
     assert content_resp.content == jpg_bytes
     assert content_resp.headers["content-type"].startswith("image/jpeg")
+
+    thumb_resp = client.get(photos[0]["thumbnail_url"], headers=AUTH_HEADERS)
+    assert thumb_resp.status_code == 200
+    assert thumb_resp.headers["content-type"].startswith("image/")

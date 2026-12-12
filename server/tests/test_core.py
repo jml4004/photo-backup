@@ -451,14 +451,18 @@ class BackupServerCoreTests(unittest.TestCase):
         self.assertEqual(second["moved"], 0)
         self.assertEqual(second["already_organized"], 3)
 
-        # TV photo slideshow endpoint returns only images (skips .mp4) and resolves stored paths
-        photos = self.service.list_destination_photos("jellyfin", order="newest", limit=10)
+        # TV/Gallery photo endpoint returns only images (skips .mp4) with pagination and resolves paths
+        photos, total = self.service.list_destination_photos("jellyfin", order="newest", limit=10)
+        self.assertEqual(total, 2)
         self.assertEqual(len(photos), 2)
         names = {p["filename"] for p in photos}
         self.assertEqual(names, {"family.jpg", "scan.png"})
         rec, resolved = self.service.resolve_backed_up_file_path(photos[0]["id"])
         self.assertTrue(resolved.is_file())
         self.assertEqual(rec.destination_id, "jellyfin")
+        thumb_path, thumb_mime = self.service.get_or_create_thumbnail(photos[0]["id"], max_size=300)
+        self.assertTrue(thumb_path.is_file())
+        self.assertTrue(thumb_mime.startswith("image/"))
 
     # ── Config File Loading ─────────────────────────────────────────────────
 

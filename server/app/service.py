@@ -824,19 +824,27 @@ class BackupService:
         *,
         order: str = "random",
         limit: int = 50,
-    ) -> list[dict[str, Any]]:
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
         dest = self.db.get_destination(dest_id)
         if dest is None:
             raise NotFoundError(f"Destination '{dest_id}' not found.")
 
         norm_order = "newest" if order == "newest" else "random"
         clamped_limit = max(1, min(limit, 200))
-        # Fetch slightly more than requested in case any file vanished on disk
+        clamped_offset = max(0, offset)
+        total_count = self.db.count_photos_for_destination(
+            dest.id, extensions=self.PHOTO_EXTENSIONS
+        )
+
+        # Fetch slightly more when order=random in case a file vanished on disk; exact page for newest
+        fetch_limit = clamped_limit if norm_order == "newest" else min(clamped_limit * 2, 400)
         records = self.db.list_photos_for_destination(
             dest.id,
             extensions=self.PHOTO_EXTENSIONS,
             order=norm_order,
-            limit=min(clamped_limit * 2, 400),
+            limit=fetch_limit,
+            offset=clamped_offset,
         )
 
         photos: list[dict[str, Any]] = []
@@ -853,12 +861,49 @@ class BackupService:
                     "modified_at": r.modified_at,
                     "uploaded_at": r.uploaded_at,
                     "content_url": f"/api/v1/backups/files/{r.id}/content",
+                    "thumbnail_url": f"/api/v1/backups/files/{r.id}/thumbnail",
                 }
             )
             if len(photos) >= clamped_limit:
                 break
 
-        return photos
+        return photos, total_count
+
+    def get_or_create_thumbnail(self, file_id: int, *, max_size: int = 400) -> tuple[Path, str]:
+        """Generate and cache an EXIF-oriented JPEG thumbnail, falling back to original if Pillow unavailable."""
+        record, source_path = self.resolve_backed_up_file_path(file_id)
+        clamped = max(128, min(max_size, 1024))
+        thumbs_dir = self.config.storage.staging_dir.parent / "thumbs"
+        thumbs_dir.mkdir(parents=True, exist_ok=True)
+        cache_path = thumbs_dir / f"{record.sha256}_{clamped}.jpg"
+
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            return cache_path, "image/jpeg"
+
+        try:
+            from PIL import Image, ImageOps  # type: ignore
+
+            with Image.open(source_path) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                elif img.mode == "L":
+                    img = img.convert("RGB")
+                img.thumbnail((clamped, clamped))
+                tmp_thumb = thumbs_dir / f".{record.sha256}_{clamped}_{uuid.uuid4().hex}.tmp"
+                try:
+                    img.save(tmp_thumb, format="JPEG", quality=82, optimize=True)
+                    os.replace(tmp_thumb, cache_path)
+                except Exception:
+                    tmp_thumb.unlink(missing_ok=True)
+                    raise
+            return cache_path, "image/jpeg"
+        except Exception:
+            # Graceful fallback to original file if Pillow is unavailable or format unsupported (e.g. HEIC)
+            import mimetypes
+
+            guessed, _ = mimetypes.guess_type(record.original_filename)
+            return source_path, guessed or "application/octet-stream"
 
     def resolve_backed_up_file_path(self, file_id: int) -> tuple[BackedUpFileRecord, Path]:
         record = self.db.get_file_by_id(file_id)

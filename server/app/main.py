@@ -204,11 +204,18 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
         dest_id: str,
         order: str = Query(default="random", pattern="^(random|newest)$"),
         limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
         _ctx: AuthContext = Depends(require_auth),
     ) -> dict[str, Any]:
+        photos, total_count = service.list_destination_photos(
+            dest_id, order=order, limit=limit, offset=offset
+        )
         return {
             "destination_id": dest_id,
-            "photos": service.list_destination_photos(dest_id, order=order, limit=limit),
+            "total_count": total_count,
+            "offset": offset,
+            "limit": limit,
+            "photos": photos,
         }
 
     # ── Backups: Pre-check, Direct Upload, Chunked/Resumable Upload ─────────
@@ -319,6 +326,19 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
             media_type=guessed or "application/octet-stream",
             filename=record.original_filename,
             headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/api/v1/backups/files/{file_id}/thumbnail", tags=["backups"])
+    def download_file_thumbnail(
+        file_id: int,
+        max_size: int = Query(default=400, ge=128, le=1024),
+        _ctx: AuthContext = Depends(require_auth),
+    ) -> FileResponse:
+        thumb_path, media_type = service.get_or_create_thumbnail(file_id, max_size=max_size)
+        return FileResponse(
+            path=thumb_path,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=86400"},
         )
 
     # ── Device Token Management ─────────────────────────────────────────────

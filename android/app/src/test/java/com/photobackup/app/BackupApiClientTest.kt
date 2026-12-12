@@ -154,4 +154,50 @@ class BackupApiClientTest {
         assertEquals("DELETE", delReq.method)
         assertEquals("/api/v1/destinations/pictures", delReq.path)
     }
+
+    @Test
+    fun listDestinationPhotosParsesPaginatedGalleryResponse() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "destination_id": "jellyfin-photos",
+                      "total_count": 120,
+                      "offset": 0,
+                      "limit": 60,
+                      "photos": [
+                        {
+                          "id": 9,
+                          "destination_id": "jellyfin-photos",
+                          "filename": "IMG_9.jpg",
+                          "relative_path": "2026/12/11/IMG_9.jpg",
+                          "size_bytes": 2048000,
+                          "modified_at": 1765450000.0,
+                          "content_url": "/api/v1/backups/files/9/content",
+                          "thumbnail_url": "/api/v1/backups/files/9/thumbnail"
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+
+        val resp = api.listDestinationPhotos(
+            baseUrl = baseUrl,
+            token = "pb_test",
+            destinationId = "jellyfin-photos",
+            order = "newest",
+            limit = 60,
+            offset = 0,
+        )
+        assertEquals(120, resp.totalCount)
+        assertEquals(1, resp.photos.size)
+        assertEquals("/api/v1/backups/files/9/thumbnail", resp.photos[0].thumbnailUrl)
+        val req = server.takeRequest()
+        assertEquals("/api/v1/destinations/jellyfin-photos/photos?order=newest&limit=60&offset=0", req.path)
+    }
 }

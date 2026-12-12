@@ -1,6 +1,7 @@
 package com.photobackup.app.data.repository
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
@@ -11,6 +12,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.photobackup.app.data.local.AppDatabase
 import com.photobackup.app.data.local.BackupLogEntity
@@ -23,11 +26,13 @@ import com.photobackup.app.data.remote.BackupApiClient
 import com.photobackup.app.data.remote.CheckFileItemDto
 import com.photobackup.app.data.remote.CreateDestinationRequest
 import com.photobackup.app.data.remote.DestinationDto
+import com.photobackup.app.data.remote.DestinationPhotosResponse
 import com.photobackup.app.data.remote.EndpointResolution
 import com.photobackup.app.data.remote.EndpointResolver
 import com.photobackup.app.data.remote.InitUploadRequest
 import com.photobackup.app.data.remote.NetworkSnapshot
 import com.photobackup.app.data.remote.ReindexResponse
+import com.photobackup.app.data.remote.RemotePhotoDto
 import com.photobackup.app.data.remote.ServerInfoResponse
 import com.photobackup.app.data.remote.UpdateDestinationRequest
 import kotlinx.coroutines.Dispatchers
@@ -288,6 +293,68 @@ class BackupRepository(
             is EndpointResolution.Blocked -> throw IOException(res.reason)
             is EndpointResolution.Ready ->
                 api.reindexDestination(res.baseUrl, server.apiToken, destinationId)
+        }
+    }
+
+    suspend fun fetchGalleryPhotos(
+        server: ServerProfileEntity,
+        destinationId: String,
+        limit: Int = 60,
+        offset: Int = 0,
+    ): Result<Pair<String, DestinationPhotosResponse>> = runCatching {
+        val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
+        when (res) {
+            is EndpointResolution.Blocked -> throw IOException(res.reason)
+            is EndpointResolution.Ready -> {
+                val page = api.listDestinationPhotos(
+                    baseUrl = res.baseUrl,
+                    token = server.apiToken,
+                    destinationId = destinationId,
+                    order = "newest",
+                    limit = limit,
+                    offset = offset,
+                )
+                res.baseUrl to page
+            }
+        }
+    }
+
+    suspend fun saveRemotePhotoToPhone(
+        baseUrl: String,
+        token: String,
+        photo: RemotePhotoDto,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = api.downloadFileBytes(baseUrl, token, photo.contentUrl)
+            val ext = photo.filename.substringAfterLast('.', "jpg").lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/jpeg"
+
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, photo.filename)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_PICTURES}/PhotoBackup",
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = context.contentResolver
+            val insertedUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Could not create MediaStore entry for ${photo.filename}")
+
+            resolver.openOutputStream(insertedUri)?.use { out ->
+                out.write(bytes)
+            } ?: throw IOException("Could not open MediaStore output stream")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(insertedUri, doneValues, null, null)
+            }
+            "Saved '${photo.filename}' to Pictures/PhotoBackup"
         }
     }
 

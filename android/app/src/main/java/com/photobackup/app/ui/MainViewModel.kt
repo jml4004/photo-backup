@@ -11,6 +11,7 @@ import com.photobackup.app.data.local.BackupLogEntity
 import com.photobackup.app.data.local.BackupRuleEntity
 import com.photobackup.app.data.local.ServerProfileEntity
 import com.photobackup.app.data.remote.DestinationDto
+import com.photobackup.app.data.remote.RemotePhotoDto
 import com.photobackup.app.worker.BackupScheduler
 import com.photobackup.app.worker.BackupWorker
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,19 @@ data class UiBanner(
     val message: String,
     val isError: Boolean = false,
 )
+
+data class GalleryUiState(
+    val serverId: Long? = null,
+    val destinationId: String? = null,
+    val resolvedBaseUrl: String = "",
+    val apiToken: String = "",
+    val photos: List<RemotePhotoDto> = emptyList(),
+    val totalCount: Int = 0,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+) {
+    val hasMore: Boolean get() = photos.size < totalCount
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as PhotoBackupApp
@@ -62,6 +76,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _galleryState = MutableStateFlow(GalleryUiState())
+    val galleryState: StateFlow<GalleryUiState> = _galleryState.asStateFlow()
 
     fun dismissBanner() {
         _banner.value = null
@@ -236,6 +253,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLogs() {
         viewModelScope.launch {
             repository.clearLogs()
+        }
+    }
+
+    // ── Server Photo Gallery ────────────────────────────────────────────────
+
+    fun loadGallery(server: ServerProfileEntity, destinationId: String, reset: Boolean = true) {
+        val current = _galleryState.value
+        val offset = if (reset || current.serverId != server.id || current.destinationId != destinationId) {
+            0
+        } else {
+            current.photos.size
+        }
+
+        viewModelScope.launch {
+            _galleryState.value = if (offset == 0) {
+                GalleryUiState(
+                    serverId = server.id,
+                    destinationId = destinationId,
+                    apiToken = server.apiToken,
+                    isLoading = true,
+                )
+            } else {
+                current.copy(isLoading = true, error = null)
+            }
+
+            repository.fetchGalleryPhotos(server, destinationId, limit = 60, offset = offset)
+                .onSuccess { (baseUrl, page) ->
+                    val merged = if (offset == 0) {
+                        page.photos
+                    } else {
+                        val existingIds = current.photos.map { it.id }.toHashSet()
+                        current.photos + page.photos.filter { it.id !in existingIds }
+                    }
+                    _galleryState.value = GalleryUiState(
+                        serverId = server.id,
+                        destinationId = destinationId,
+                        resolvedBaseUrl = baseUrl,
+                        apiToken = server.apiToken,
+                        photos = merged,
+                        totalCount = page.totalCount,
+                        isLoading = false,
+                        error = null,
+                    )
+                }
+                .onFailure { err ->
+                    _galleryState.value = _galleryState.value.copy(
+                        isLoading = false,
+                        error = err.message ?: "Failed to load photos",
+                    )
+                }
+        }
+    }
+
+    fun saveGalleryPhotoToPhone(photo: RemotePhotoDto) {
+        val state = _galleryState.value
+        if (state.resolvedBaseUrl.isBlank() || state.apiToken.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveRemotePhotoToPhone(state.resolvedBaseUrl, state.apiToken, photo)
+                .onSuccess { msg -> _banner.value = UiBanner(msg) }
+                .onFailure { err ->
+                    _banner.value = UiBanner("Download failed: ${err.message}", isError = true)
+                }
+            _isBusy.value = false
         }
     }
 }
