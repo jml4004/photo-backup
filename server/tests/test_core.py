@@ -451,6 +451,15 @@ class BackupServerCoreTests(unittest.TestCase):
         self.assertEqual(second["moved"], 0)
         self.assertEqual(second["already_organized"], 3)
 
+        # TV photo slideshow endpoint returns only images (skips .mp4) and resolves stored paths
+        photos = self.service.list_destination_photos("jellyfin", order="newest", limit=10)
+        self.assertEqual(len(photos), 2)
+        names = {p["filename"] for p in photos}
+        self.assertEqual(names, {"family.jpg", "scan.png"})
+        rec, resolved = self.service.resolve_backed_up_file_path(photos[0]["id"])
+        self.assertTrue(resolved.is_file())
+        self.assertEqual(rec.destination_id, "jellyfin")
+
     # ── Config File Loading ─────────────────────────────────────────────────
 
     def test_load_yaml_config_with_relative_paths(self) -> None:

@@ -4,9 +4,10 @@ Self-hosted, 1-way automatic backup system for Android photos and documents to a
 
 ## Project Structure
 
-- [`server/`](server/README.md) — Python FastAPI + SQLite + `systemd` backend for Ubuntu.
-- [`android/`](android/README.md) — Native Kotlin + Jetpack Compose Android client (`WorkManager`, `ContentUriTrigger`, Storage Access Framework).
-- [`.github/workflows/ci-build.yml`](.github/workflows/ci-build.yml) — GitHub Actions workflow that runs Python server tests, runs Android unit tests, builds `photo-backup-debug.apk`, and attaches it as a downloadable artifact (and Release asset on `v*` tags).
+- [`server/`](server/README.md) — Python FastAPI + SQLite + `systemd` backend for Ubuntu (packaged as `.deb`).
+- [`android/`](android/README.md) — Native Kotlin + Jetpack Compose Android phone backup app (`WorkManager`, `ContentUriTrigger`, Storage Access Framework).
+- [`tv/`](tv/README.md) — Native Google TV / Android TV `DreamService` photo screensaver streaming directly from your Ubuntu server.
+- [`.github/workflows/ci-build.yml`](.github/workflows/ci-build.yml) — GitHub Actions workflow that tests and builds the Ubuntu `.deb`, Android phone `.apk`, and Google TV screensaver `.apk`.
 
 ## Quick Start
 

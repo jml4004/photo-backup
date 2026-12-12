@@ -814,7 +814,71 @@ class BackupService:
             self._remove_session_artifacts(session)
         return len(expired)
 
-    # ── History / Listing ───────────────────────────────────────────────────
+    # ── History / Listing & TV Photo Slideshow ──────────────────────────────
+
+    PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif")
+
+    def list_destination_photos(
+        self,
+        dest_id: str,
+        *,
+        order: str = "random",
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        dest = self.db.get_destination(dest_id)
+        if dest is None:
+            raise NotFoundError(f"Destination '{dest_id}' not found.")
+
+        norm_order = "newest" if order == "newest" else "random"
+        clamped_limit = max(1, min(limit, 200))
+        # Fetch slightly more than requested in case any file vanished on disk
+        records = self.db.list_photos_for_destination(
+            dest.id,
+            extensions=self.PHOTO_EXTENSIONS,
+            order=norm_order,
+            limit=min(clamped_limit * 2, 400),
+        )
+
+        photos: list[dict[str, Any]] = []
+        for r in records:
+            if not verify_stored_file_exists(r.stored_path, r.size_bytes):
+                continue
+            photos.append(
+                {
+                    "id": r.id,
+                    "destination_id": r.destination_id,
+                    "filename": r.original_filename,
+                    "relative_path": r.relative_path,
+                    "size_bytes": r.size_bytes,
+                    "modified_at": r.modified_at,
+                    "uploaded_at": r.uploaded_at,
+                    "content_url": f"/api/v1/backups/files/{r.id}/content",
+                }
+            )
+            if len(photos) >= clamped_limit:
+                break
+
+        return photos
+
+    def resolve_backed_up_file_path(self, file_id: int) -> tuple[BackedUpFileRecord, Path]:
+        record = self.db.get_file_by_id(file_id)
+        if record is None:
+            raise NotFoundError(f"Backed-up file '{file_id}' not found.")
+        dest = self.db.get_destination(record.destination_id)
+        if dest is None:
+            raise NotFoundError(f"Destination '{record.destination_id}' not found.")
+
+        stored = Path(record.stored_path).resolve()
+        dest_root = Path(dest.path).resolve()
+        try:
+            stored.relative_to(dest_root)
+        except ValueError as exc:
+            raise ForbiddenError("Stored file path is outside its destination root.") from exc
+
+        if not stored.is_file():
+            raise NotFoundError(f"File no longer exists on disk: {record.original_filename}")
+
+        return record, stored
 
     def list_backed_up_files(
         self,

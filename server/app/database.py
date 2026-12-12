@@ -460,6 +460,36 @@ class Database:
         with self._connect() as conn:
             conn.execute("DELETE FROM backed_up_files WHERE id = ?", (file_id,))
 
+    def get_file_by_id(self, file_id: int) -> BackedUpFileRecord | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM backed_up_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+            return self._row_to_file(row) if row else None
+
+    def list_photos_for_destination(
+        self,
+        destination_id: str,
+        *,
+        extensions: tuple[str, ...],
+        order: str = "random",
+        limit: int = 50,
+    ) -> list[BackedUpFileRecord]:
+        like_clauses = " OR ".join("LOWER(original_filename) LIKE ?" for _ in extensions)
+        params: list[object] = [destination_id, *[f"%{ext}" for ext in extensions], limit]
+        order_sql = "RANDOM()" if order == "random" else "COALESCE(modified_at, 0) DESC, id DESC"
+        sql = f"""
+            SELECT * FROM backed_up_files
+            WHERE destination_id = ?
+              AND ({like_clauses})
+            ORDER BY {order_sql}
+            LIMIT ?
+        """
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._row_to_file(r) for r in rows]
+
     def list_files(
         self,
         *,

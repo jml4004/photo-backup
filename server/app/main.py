@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+import mimetypes
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
 from fastapi import Depends, FastAPI, File, Form, Header, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app import __version__
 from app.auth import AuthContext, AuthManager
@@ -198,6 +199,18 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
             use_mtime_only=use_mtime_only,
         )
 
+    @app.get("/api/v1/destinations/{dest_id}/photos", tags=["destinations"])
+    def list_destination_photos(
+        dest_id: str,
+        order: str = Query(default="random", pattern="^(random|newest)$"),
+        limit: int = Query(default=50, ge=1, le=200),
+        _ctx: AuthContext = Depends(require_auth),
+    ) -> dict[str, Any]:
+        return {
+            "destination_id": dest_id,
+            "photos": service.list_destination_photos(dest_id, order=order, limit=limit),
+        }
+
     # ── Backups: Pre-check, Direct Upload, Chunked/Resumable Upload ─────────
 
     @app.post("/api/v1/backups/check", tags=["backups"])
@@ -293,6 +306,20 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
                 destination_id=destination_id, limit=limit, offset=offset
             )
         }
+
+    @app.get("/api/v1/backups/files/{file_id}/content", tags=["backups"])
+    def download_file_content(
+        file_id: int,
+        _ctx: AuthContext = Depends(require_auth),
+    ) -> FileResponse:
+        record, file_path = service.resolve_backed_up_file_path(file_id)
+        guessed, _ = mimetypes.guess_type(record.original_filename)
+        return FileResponse(
+            path=file_path,
+            media_type=guessed or "application/octet-stream",
+            filename=record.original_filename,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
 
     # ── Device Token Management ─────────────────────────────────────────────
 

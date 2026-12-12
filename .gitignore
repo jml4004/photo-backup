@@ -7,10 +7,16 @@ server/config.yaml
 server/data/
 server/dist/
 
-# Android / Gradle (for upcoming Android client)
+# Android / Gradle
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/dist/
+tv/.gradle/
+tv/build/
+tv/app/build/
+tv/local.properties
+tv/dist/
 *.iml
 .idea/

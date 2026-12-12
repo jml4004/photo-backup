@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photo-backup-server"
-version = "0.1.3"
+version = "0.2.0"
 description = "Self-hosted 1-way photo and file backup server for Ubuntu with dynamic destinations and SHA-256 verification."
 requires-python = ">=3.10"
 dependencies = [

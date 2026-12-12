@@ -149,3 +149,29 @@ def test_chunked_upload_api(client: TestClient) -> None:
     assert done.status_code == 200
     assert done.json()["verified"] is True
     assert done.json()["safe_to_delete"] is True
+
+
+def test_tv_screensaver_photos_and_content_api(client: TestClient) -> None:
+    jpg_bytes = b"\xff\xd8\xff\xe0fake-jpeg-bytes\xff\xd9"
+    sha = hashlib.sha256(jpg_bytes).hexdigest()
+    up = client.post(
+        "/api/v1/backups/upload",
+        headers=AUTH_HEADERS,
+        data={"destination_id": "pictures", "relative_path": "tv_test.jpg", "sha256": sha},
+        files={"file": ("tv_test.jpg", jpg_bytes, "image/jpeg")},
+    )
+    assert up.status_code == 200
+
+    photos_resp = client.get(
+        "/api/v1/destinations/pictures/photos?order=random&limit=10",
+        headers=AUTH_HEADERS,
+    )
+    assert photos_resp.status_code == 200
+    photos = photos_resp.json()["photos"]
+    assert len(photos) == 1
+    assert photos[0]["filename"] == "tv_test.jpg"
+
+    content_resp = client.get(photos[0]["content_url"], headers=AUTH_HEADERS)
+    assert content_resp.status_code == 200
+    assert content_resp.content == jpg_bytes
+    assert content_resp.headers["content-type"].startswith("image/jpeg")
