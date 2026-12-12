@@ -7,7 +7,11 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +82,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -749,11 +754,14 @@ fun GalleryScreen(
         if (galleryState.photos.isNotEmpty()) {
             FullScreenGalleryPagerDialog(
                 photos = galleryState.photos,
+                hasMore = galleryState.hasMore,
+                isLoadingMore = galleryState.isLoading,
                 initialIndex = startIdx.coerceIn(0, galleryState.photos.lastIndex),
                 initialSlideshow = viewerAutoSlideshow,
                 baseUrl = galleryState.resolvedBaseUrl,
                 token = galleryState.apiToken,
                 isBusy = isBusy,
+                onLoadMore = { reload(reset = false) },
                 onDismiss = {
                     viewerStartIndex = null
                     viewerAutoSlideshow = false
@@ -820,11 +828,14 @@ fun GalleryScreen(
 @Composable
 private fun FullScreenGalleryPagerDialog(
     photos: List<RemotePhotoDto>,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
     initialIndex: Int,
     initialSlideshow: Boolean,
     baseUrl: String,
     token: String,
     isBusy: Boolean,
+    onLoadMore: () -> Unit,
     onDismiss: () -> Unit,
     onToggleFavorite: (RemotePhotoDto) -> Unit,
     onShare: (RemotePhotoDto) -> Unit,
@@ -838,6 +849,13 @@ private fun FullScreenGalleryPagerDialog(
 
     val currentPhoto = photos.getOrNull(pagerState.currentPage) ?: return
     val view = LocalView.current
+
+    // Auto-load next page as user swipes near the end of loaded photos
+    LaunchedEffect(pagerState.currentPage, photos.size, hasMore, isLoadingMore) {
+        if (hasMore && !isLoadingMore && pagerState.currentPage >= photos.size - 5) {
+            onLoadMore()
+        }
+    }
 
     DisposableEffect(isSlideshowPlaying) {
         view.keepScreenOn = isSlideshowPlaying
@@ -911,6 +929,9 @@ private fun FullScreenGalleryPagerDialog(
                     LaunchedEffect(pagerState.currentPage, scale) {
                         if (pageIndex == pagerState.currentPage) {
                             isCurrentPageZoomed = scale > 1.05f
+                        } else if (scale != 1f) {
+                            scale = 1f
+                            offset = Offset.Zero
                         }
                     }
 
@@ -921,10 +942,46 @@ private fun FullScreenGalleryPagerDialog(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(item.id) {
-                                detectTransformGestures { _, pan, zoom, _ ->
-                                    val newScale = (scale * zoom).coerceIn(1f, 5f)
-                                    scale = newScale
-                                    offset = if (newScale > 1.05f) offset + pan else Offset.Zero
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (scale > 1.05f) {
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        } else {
+                                            scale = 2.5f
+                                        }
+                                    }
+                                )
+                            }
+                            .pointerInput(item.id) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        val zoomChange = event.calculateZoom()
+                                        val panChange = event.calculatePan()
+
+                                        // Only consume when pinching (2+ fingers) or already zoomed in.
+                                        // At 1x zoom with 1 finger, leave unconsumed so HorizontalPager swipes freely.
+                                        if (pressedCount > 1 || scale > 1.05f) {
+                                            val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                                            scale = newScale
+                                            if (newScale > 1.05f) {
+                                                val maxX = (size.width * (newScale - 1f)) / 2f
+                                                val maxY = (size.height * (newScale - 1f)) / 2f
+                                                offset = Offset(
+                                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                                )
+                                            } else {
+                                                offset = Offset.Zero
+                                            }
+                                            event.changes.forEach { change ->
+                                                if (change.positionChanged()) change.consume()
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
                                 }
                             }
                             .graphicsLayer(
