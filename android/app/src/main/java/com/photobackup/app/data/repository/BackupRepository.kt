@@ -14,6 +14,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.photobackup.app.data.local.AppDatabase
 import com.photobackup.app.data.local.BackupLogEntity
@@ -32,6 +33,7 @@ import com.photobackup.app.data.remote.EndpointResolver
 import com.photobackup.app.data.remote.InitUploadRequest
 import com.photobackup.app.data.remote.NetworkSnapshot
 import com.photobackup.app.data.remote.ReindexResponse
+import com.photobackup.app.data.remote.RemoteFileInfoDto
 import com.photobackup.app.data.remote.RemotePhotoDto
 import com.photobackup.app.data.remote.ServerInfoResponse
 import com.photobackup.app.data.remote.UpdateDestinationRequest
@@ -301,6 +303,10 @@ class BackupRepository(
         destinationId: String,
         limit: Int = 60,
         offset: Int = 0,
+        mediaFilter: String = "all",
+        favoritesOnly: Boolean = false,
+        year: Int? = null,
+        query: String? = null,
     ): Result<Pair<String, DestinationPhotosResponse>> = runCatching {
         val res = resolveReachableUrl(server, NetworkMode.WIFI_AND_CELLULAR_REMOTE)
         when (res) {
@@ -313,8 +319,69 @@ class BackupRepository(
                     order = "newest",
                     limit = limit,
                     offset = offset,
+                    includeVideos = true,
+                    mediaFilter = mediaFilter,
+                    favoritesOnly = favoritesOnly,
+                    year = year,
+                    query = query,
                 )
                 res.baseUrl to page
+            }
+        }
+    }
+
+    suspend fun toggleRemoteFavorite(
+        baseUrl: String,
+        token: String,
+        fileId: Long,
+        isFavorite: Boolean,
+    ): Result<Boolean> = runCatching {
+        api.setFileFavorite(baseUrl, token, fileId, isFavorite).isFavorite
+    }
+
+    suspend fun fetchRemoteFileInfo(
+        baseUrl: String,
+        token: String,
+        fileId: Long,
+    ): Result<RemoteFileInfoDto> = runCatching {
+        api.getFileInfo(baseUrl, token, fileId)
+    }
+
+    suspend fun deleteRemoteFiles(
+        baseUrl: String,
+        token: String,
+        fileIds: List<Long>,
+    ): Result<List<Long>> = runCatching {
+        if (fileIds.size == 1) {
+            api.deleteRemoteFile(baseUrl, token, fileIds.first())
+            fileIds
+        } else {
+            api.batchDeleteRemoteFiles(baseUrl, token, fileIds).deletedIds
+        }
+    }
+
+    suspend fun prepareFilesForShare(
+        baseUrl: String,
+        token: String,
+        photos: List<RemotePhotoDto>,
+    ): Result<List<Pair<Uri, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val shareDir = File(context.cacheDir, "shared").apply { mkdirs() }
+            // Keep cache tidy by purging files older than 1 hour
+            val cutoff = System.currentTimeMillis() - 3_600_000L
+            shareDir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+
+            val authority = "${context.packageName}.fileprovider"
+            photos.map { item ->
+                val bytes = api.downloadFileBytes(baseUrl, token, item.contentUrl)
+                val safeName = item.filename.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val outFile = File(shareDir, "${item.id}_$safeName")
+                outFile.writeBytes(bytes)
+                val uri = FileProvider.getUriForFile(context, authority, outFile)
+                val ext = item.filename.substringAfterLast('.', "").lowercase()
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                    ?: if (item.mediaType == "video") "video/*" else "image/*"
+                uri to mime
             }
         }
     }
@@ -326,22 +393,28 @@ class BackupRepository(
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val bytes = api.downloadFileBytes(baseUrl, token, photo.contentUrl)
-            val ext = photo.filename.substringAfterLast('.', "jpg").lowercase()
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/jpeg"
+            val isVideo = photo.mediaType == "video"
+            val defaultExt = if (isVideo) "mp4" else "jpg"
+            val ext = photo.filename.substringAfterLast('.', defaultExt).lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: if (isVideo) "video/mp4" else "image/jpeg"
 
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, photo.filename)
-                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, photo.filename)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(
-                        MediaStore.Images.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_PICTURES}/PhotoBackup",
-                    )
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                    val dir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "$dir/PhotoBackup")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
             }
+            val collection = if (isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
             val resolver = context.contentResolver
-            val insertedUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            val insertedUri = resolver.insert(collection, values)
                 ?: throw IOException("Could not create MediaStore entry for ${photo.filename}")
 
             resolver.openOutputStream(insertedUri)?.use { out ->
@@ -350,11 +423,12 @@ class BackupRepository(
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val doneValues = ContentValues().apply {
-                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
                 resolver.update(insertedUri, doneValues, null, null)
             }
-            "Saved '${photo.filename}' to Pictures/PhotoBackup"
+            val destFolder = if (isVideo) "Movies/PhotoBackup" else "Pictures/PhotoBackup"
+            "Saved '${photo.filename}' to $destFolder"
         }
     }
 

@@ -12,6 +12,7 @@ data class TvSettings(
     val showPhotoDate: Boolean = true,
     val kenBurns: Boolean = true,
     val fillScreen: Boolean = false,
+    val favoritesOnly: Boolean = false,
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && apiToken.isNotBlank() && destinationId.isNotBlank()
@@ -33,6 +34,7 @@ class TvPrefs(context: Context) {
         showPhotoDate = prefs.getBoolean(KEY_SHOW_PHOTO_DATE, true),
         kenBurns = prefs.getBoolean(KEY_KEN_BURNS, true),
         fillScreen = prefs.getBoolean(KEY_FILL_SCREEN, false),
+        favoritesOnly = prefs.getBoolean(KEY_FAVORITES_ONLY, false),
     )
 
     fun save(settings: TvSettings) {
@@ -46,6 +48,7 @@ class TvPrefs(context: Context) {
             .putBoolean(KEY_SHOW_PHOTO_DATE, settings.showPhotoDate)
             .putBoolean(KEY_KEN_BURNS, settings.kenBurns)
             .putBoolean(KEY_FILL_SCREEN, settings.fillScreen)
+            .putBoolean(KEY_FAVORITES_ONLY, settings.favoritesOnly)
             .apply()
     }
 
@@ -59,5 +62,6 @@ class TvPrefs(context: Context) {
         private const val KEY_SHOW_PHOTO_DATE = "show_photo_date"
         private const val KEY_KEN_BURNS = "ken_burns"
         private const val KEY_FILL_SCREEN = "fill_screen"
+        private const val KEY_FAVORITES_ONLY = "favorites_only"
     }
 }

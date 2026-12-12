@@ -53,3 +53,11 @@ class InitUploadSessionRequest(BaseModel):
 class TokenCreateRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=120, examples=["Pixel 9 Pro"])
     is_admin: bool = True
+
+
+class FavoriteRequest(BaseModel):
+    is_favorite: bool
+
+
+class BatchDeleteRequest(BaseModel):
+    file_ids: list[int] = Field(..., min_length=1, max_length=200)

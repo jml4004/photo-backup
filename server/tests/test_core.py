@@ -451,18 +451,52 @@ class BackupServerCoreTests(unittest.TestCase):
         self.assertEqual(second["moved"], 0)
         self.assertEqual(second["already_organized"], 3)
 
-        # TV/Gallery photo endpoint returns only images (skips .mp4) with pagination and resolves paths
-        photos, total = self.service.list_destination_photos("jellyfin", order="newest", limit=10)
+        # TV/Gallery photo endpoint returns only images by default, or images + videos when requested
+        photos, total, years = self.service.list_destination_photos("jellyfin", order="newest", limit=10)
         self.assertEqual(total, 2)
         self.assertEqual(len(photos), 2)
+        self.assertTrue(2021 in years or 2020 in years)
         names = {p["filename"] for p in photos}
         self.assertEqual(names, {"family.jpg", "scan.png"})
-        rec, resolved = self.service.resolve_backed_up_file_path(photos[0]["id"])
-        self.assertTrue(resolved.is_file())
-        self.assertEqual(rec.destination_id, "jellyfin")
-        thumb_path, thumb_mime = self.service.get_or_create_thumbnail(photos[0]["id"], max_size=300)
+
+        all_media, all_total, _ = self.service.list_destination_photos(
+            "jellyfin", order="newest", limit=10, include_videos=True
+        )
+        self.assertEqual(all_total, 3)
+        media_types = {m["filename"]: m["media_type"] for m in all_media}
+        self.assertEqual(media_types["VID_20231104_190000.mp4"], "video")
+        self.assertEqual(media_types["family.jpg"], "image")
+
+        # Search query & favorites filter
+        fav_target = photos[0]["id"]
+        fav_res = self.service.set_file_favorite(fav_target, True)
+        self.assertTrue(fav_res["is_favorite"])
+        fav_list, fav_total, _ = self.service.list_destination_photos(
+            "jellyfin", order="newest", favorites_only=True
+        )
+        self.assertEqual(fav_total, 1)
+        self.assertEqual(fav_list[0]["id"], fav_target)
+
+        q_list, q_total, _ = self.service.list_destination_photos(
+            "jellyfin", order="newest", include_videos=True, query="VID_2023"
+        )
+        self.assertEqual(q_total, 1)
+        self.assertEqual(q_list[0]["filename"], "VID_20231104_190000.mp4")
+
+        # Info & thumbnail & delete
+        info = self.service.get_file_info(fav_target)
+        self.assertEqual(info["id"], fav_target)
+        self.assertTrue(info["is_favorite"])
+        thumb_path, thumb_mime = self.service.get_or_create_thumbnail(fav_target, max_size=300)
         self.assertTrue(thumb_path.is_file())
         self.assertTrue(thumb_mime.startswith("image/"))
+
+        stored_before = Path(info["stored_path"])
+        self.assertTrue(stored_before.is_file())
+        self.service.delete_backed_up_file(fav_target)
+        self.assertFalse(stored_before.exists())
+        _, after_total, _ = self.service.list_destination_photos("jellyfin", order="newest")
+        self.assertEqual(after_total, 1)
 
     # ── Config File Loading ─────────────────────────────────────────────────
 

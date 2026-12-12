@@ -18,9 +18,11 @@ from app.config import AppConfig, load_config
 from app.database import Database
 from app.errors import BackupError, ForbiddenError
 from app.schemas import (
+    BatchDeleteRequest,
     CheckFilesRequest,
     DestinationCreateRequest,
     DestinationUpdateRequest,
+    FavoriteRequest,
     InitUploadSessionRequest,
     TokenCreateRequest,
 )
@@ -205,16 +207,32 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
         order: str = Query(default="random", pattern="^(random|newest)$"),
         limit: int = Query(default=50, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
+        include_videos: bool = Query(default=False),
+        media_filter: str = Query(default="all", pattern="^(all|photos|videos)$"),
+        favorites_only: bool = Query(default=False),
+        year: int | None = Query(default=None, ge=1990, le=2099),
+        month: int | None = Query(default=None, ge=1, le=12),
+        query: str | None = Query(default=None, max_length=120),
         _ctx: AuthContext = Depends(require_auth),
     ) -> dict[str, Any]:
-        photos, total_count = service.list_destination_photos(
-            dest_id, order=order, limit=limit, offset=offset
+        photos, total_count, available_years = service.list_destination_photos(
+            dest_id,
+            order=order,
+            limit=limit,
+            offset=offset,
+            include_videos=include_videos,
+            media_filter=media_filter,
+            favorites_only=favorites_only,
+            year=year,
+            month=month,
+            query=query,
         )
         return {
             "destination_id": dest_id,
             "total_count": total_count,
             "offset": offset,
             "limit": limit,
+            "available_years": available_years,
             "photos": photos,
         }
 
@@ -340,6 +358,39 @@ def create_app(config_path: str | Path | None = None, *, config: AppConfig | Non
             media_type=media_type,
             headers={"Cache-Control": "private, max-age=86400"},
         )
+
+    @app.get("/api/v1/backups/files/{file_id}/info", tags=["backups"])
+    def get_file_info(
+        file_id: int,
+        _ctx: AuthContext = Depends(require_auth),
+    ) -> dict[str, Any]:
+        return service.get_file_info(file_id)
+
+    @app.put("/api/v1/backups/files/{file_id}/favorite", tags=["backups"])
+    def set_file_favorite(
+        file_id: int,
+        payload: FavoriteRequest,
+        _ctx: AuthContext = Depends(require_auth),
+    ) -> dict[str, Any]:
+        return service.set_file_favorite(file_id, payload.is_favorite)
+
+    @app.delete(
+        "/api/v1/backups/files/{file_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        tags=["backups"],
+    )
+    def delete_file(
+        file_id: int,
+        _ctx: AuthContext = Depends(require_admin),
+    ) -> None:
+        service.delete_backed_up_file(file_id)
+
+    @app.post("/api/v1/backups/files/batch-delete", tags=["backups"])
+    def batch_delete_files(
+        payload: BatchDeleteRequest,
+        _ctx: AuthContext = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return service.batch_delete_backed_up_files(payload.file_ids)
 
     # ── Device Token Management ─────────────────────────────────────────────
 

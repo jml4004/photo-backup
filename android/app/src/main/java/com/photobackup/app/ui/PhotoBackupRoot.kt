@@ -42,6 +42,7 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val banner by viewModel.banner.collectAsStateWithLifecycle()
     val galleryState by viewModel.galleryState.collectAsStateWithLifecycle()
+    val fileInfoSheet by viewModel.fileInfoSheet.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -120,10 +121,16 @@ fun PhotoBackupRoot(viewModel: MainViewModel) {
                     servers = servers,
                     destinationsByServer = destinationsByServer,
                     galleryState = galleryState,
+                    fileInfoSheet = fileInfoSheet,
                     isBusy = isBusy,
                     onLoadDestinations = viewModel::loadDestinations,
                     onLoadGallery = viewModel::loadGallery,
-                    onSavePhotoToPhone = viewModel::saveGalleryPhotoToPhone,
+                    onToggleFavorite = viewModel::toggleGalleryFavorite,
+                    onDeleteFromServer = viewModel::deleteGalleryFilesFromServer,
+                    onSaveToPhone = viewModel::saveGalleryPhotosToPhone,
+                    onSharePhotos = viewModel::shareGalleryPhotos,
+                    onLoadFileInfo = viewModel::loadFileInfo,
+                    onDismissFileInfo = viewModel::dismissFileInfo,
                 )
 
                 2 -> ServersScreen(

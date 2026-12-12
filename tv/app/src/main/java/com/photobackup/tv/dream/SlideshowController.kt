@@ -111,6 +111,7 @@ class SlideshowController(
                         destinationId = settings.destinationId,
                         order = settings.order,
                         limit = 80,
+                        favoritesOnly = settings.favoritesOnly,
                     )
                 }
 

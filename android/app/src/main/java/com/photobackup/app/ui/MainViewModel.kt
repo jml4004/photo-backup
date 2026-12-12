@@ -11,6 +11,7 @@ import com.photobackup.app.data.local.BackupLogEntity
 import com.photobackup.app.data.local.BackupRuleEntity
 import com.photobackup.app.data.local.ServerProfileEntity
 import com.photobackup.app.data.remote.DestinationDto
+import com.photobackup.app.data.remote.RemoteFileInfoDto
 import com.photobackup.app.data.remote.RemotePhotoDto
 import com.photobackup.app.worker.BackupScheduler
 import com.photobackup.app.worker.BackupWorker
@@ -34,6 +35,11 @@ data class GalleryUiState(
     val apiToken: String = "",
     val photos: List<RemotePhotoDto> = emptyList(),
     val totalCount: Int = 0,
+    val availableYears: List<Int> = emptyList(),
+    val mediaFilter: String = "all",
+    val favoritesOnly: Boolean = false,
+    val selectedYear: Int? = null,
+    val searchQuery: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
 ) {
@@ -79,6 +85,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _galleryState = MutableStateFlow(GalleryUiState())
     val galleryState: StateFlow<GalleryUiState> = _galleryState.asStateFlow()
+
+    private val _fileInfoSheet = MutableStateFlow<RemoteFileInfoDto?>(null)
+    val fileInfoSheet: StateFlow<RemoteFileInfoDto?> = _fileInfoSheet.asStateFlow()
 
     fun dismissBanner() {
         _banner.value = null
@@ -258,27 +267,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Server Photo Gallery ────────────────────────────────────────────────
 
-    fun loadGallery(server: ServerProfileEntity, destinationId: String, reset: Boolean = true) {
+    fun loadGallery(
+        server: ServerProfileEntity,
+        destinationId: String,
+        reset: Boolean = true,
+        mediaFilter: String = _galleryState.value.mediaFilter,
+        favoritesOnly: Boolean = _galleryState.value.favoritesOnly,
+        selectedYear: Int? = _galleryState.value.selectedYear,
+        searchQuery: String = _galleryState.value.searchQuery,
+    ) {
         val current = _galleryState.value
-        val offset = if (reset || current.serverId != server.id || current.destinationId != destinationId) {
-            0
-        } else {
-            current.photos.size
-        }
+        val filterChanged = current.serverId != server.id ||
+            current.destinationId != destinationId ||
+            current.mediaFilter != mediaFilter ||
+            current.favoritesOnly != favoritesOnly ||
+            current.selectedYear != selectedYear ||
+            current.searchQuery != searchQuery
+
+        val offset = if (reset || filterChanged) 0 else current.photos.size
 
         viewModelScope.launch {
             _galleryState.value = if (offset == 0) {
-                GalleryUiState(
+                current.copy(
                     serverId = server.id,
                     destinationId = destinationId,
                     apiToken = server.apiToken,
+                    mediaFilter = mediaFilter,
+                    favoritesOnly = favoritesOnly,
+                    selectedYear = selectedYear,
+                    searchQuery = searchQuery,
+                    photos = if (filterChanged) emptyList() else current.photos,
                     isLoading = true,
+                    error = null,
                 )
             } else {
                 current.copy(isLoading = true, error = null)
             }
 
-            repository.fetchGalleryPhotos(server, destinationId, limit = 60, offset = offset)
+            repository.fetchGalleryPhotos(
+                server = server,
+                destinationId = destinationId,
+                limit = 60,
+                offset = offset,
+                mediaFilter = mediaFilter,
+                favoritesOnly = favoritesOnly,
+                year = selectedYear,
+                query = searchQuery.ifBlank { null },
+            )
                 .onSuccess { (baseUrl, page) ->
                     val merged = if (offset == 0) {
                         page.photos
@@ -293,6 +328,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         apiToken = server.apiToken,
                         photos = merged,
                         totalCount = page.totalCount,
+                        availableYears = page.availableYears,
+                        mediaFilter = mediaFilter,
+                        favoritesOnly = favoritesOnly,
+                        selectedYear = selectedYear,
+                        searchQuery = searchQuery,
                         isLoading = false,
                         error = null,
                     )
@@ -300,21 +340,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     _galleryState.value = _galleryState.value.copy(
                         isLoading = false,
-                        error = err.message ?: "Failed to load photos",
+                        error = err.message ?: "Failed to load media",
                     )
                 }
         }
     }
 
-    fun saveGalleryPhotoToPhone(photo: RemotePhotoDto) {
+    fun toggleGalleryFavorite(photos: List<RemotePhotoDto>, targetFavorite: Boolean) {
+        val state = _galleryState.value
+        if (state.resolvedBaseUrl.isBlank() || state.apiToken.isBlank() || photos.isEmpty()) return
+        viewModelScope.launch {
+            val updatedIds = mutableSetOf<Long>()
+            for (item in photos) {
+                repository.toggleRemoteFavorite(state.resolvedBaseUrl, state.apiToken, item.id, targetFavorite)
+                    .onSuccess { updatedIds += item.id }
+            }
+            if (updatedIds.isNotEmpty()) {
+                val updatedList = _galleryState.value.photos.mapNotNull { p ->
+                    if (p.id in updatedIds) {
+                        val copy = p.copy(isFavorite = targetFavorite)
+                        if (_galleryState.value.favoritesOnly && !targetFavorite) null else copy
+                    } else {
+                        p
+                    }
+                }
+                _galleryState.value = _galleryState.value.copy(
+                    photos = updatedList,
+                    totalCount = if (_galleryState.value.favoritesOnly && !targetFavorite) {
+                        (_galleryState.value.totalCount - updatedIds.size).coerceAtLeast(0)
+                    } else {
+                        _galleryState.value.totalCount
+                    },
+                )
+                val verb = if (targetFavorite) "Added to" else "Removed from"
+                _banner.value = UiBanner("$verb Favorites (${updatedIds.size})")
+            }
+        }
+    }
+
+    fun deleteGalleryFilesFromServer(photos: List<RemotePhotoDto>, onDone: () -> Unit = {}) {
+        val state = _galleryState.value
+        if (state.resolvedBaseUrl.isBlank() || state.apiToken.isBlank() || photos.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteRemoteFiles(state.resolvedBaseUrl, state.apiToken, photos.map { it.id })
+                .onSuccess { deletedIds ->
+                    val deletedSet = deletedIds.toHashSet()
+                    val remaining = _galleryState.value.photos.filterNot { it.id in deletedSet }
+                    _galleryState.value = _galleryState.value.copy(
+                        photos = remaining,
+                        totalCount = (_galleryState.value.totalCount - deletedSet.size).coerceAtLeast(0),
+                    )
+                    _banner.value = UiBanner("Deleted ${deletedSet.size} file(s) from Ubuntu server")
+                    onDone()
+                }
+                .onFailure { err ->
+                    _banner.value = UiBanner("Delete failed: ${err.message}", isError = true)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun loadFileInfo(photo: RemotePhotoDto) {
         val state = _galleryState.value
         if (state.resolvedBaseUrl.isBlank() || state.apiToken.isBlank()) return
         viewModelScope.launch {
-            _isBusy.value = true
-            repository.saveRemotePhotoToPhone(state.resolvedBaseUrl, state.apiToken, photo)
-                .onSuccess { msg -> _banner.value = UiBanner(msg) }
+            repository.fetchRemoteFileInfo(state.resolvedBaseUrl, state.apiToken, photo.id)
+                .onSuccess { info -> _fileInfoSheet.value = info }
                 .onFailure { err ->
-                    _banner.value = UiBanner("Download failed: ${err.message}", isError = true)
+                    _banner.value = UiBanner("Could not load details: ${err.message}", isError = true)
+                }
+        }
+    }
+
+    fun dismissFileInfo() {
+        _fileInfoSheet.value = null
+    }
+
+    fun saveGalleryPhotosToPhone(photos: List<RemotePhotoDto>, onDone: () -> Unit = {}) {
+        val state = _galleryState.value
+        if (state.resolvedBaseUrl.isBlank() || state.apiToken.isBlank() || photos.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            var saved = 0
+            var lastError: String? = null
+            for (photo in photos) {
+                repository.saveRemotePhotoToPhone(state.resolvedBaseUrl, state.apiToken, photo)
+                    .onSuccess { saved++ }
+                    .onFailure { lastError = it.message }
+            }
+            _banner.value = if (saved > 0) {
+                UiBanner("Saved $saved item(s) to phone gallery")
+            } else {
+                UiBanner("Download failed: ${lastError ?: "unknown error"}", isError = true)
+            }
+            _isBusy.value = false
+            onDone()
+        }
+    }
+
+    fun shareGalleryPhotos(photos: List<RemotePhotoDto>, onReady: (List<Pair<Uri, String>>) -> Unit) {
+        val state = _galleryState.value
+        if (state.resolvedBaseUrl.isBlank() || state.apiToken.isBlank() || photos.isEmpty()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.prepareFilesForShare(state.resolvedBaseUrl, state.apiToken, photos)
+                .onSuccess { prepared -> onReady(prepared) }
+                .onFailure { err ->
+                    _banner.value = UiBanner("Share failed: ${err.message}", isError = true)
                 }
             _isBusy.value = false
         }

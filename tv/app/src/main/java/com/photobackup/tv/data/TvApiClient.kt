@@ -118,6 +118,7 @@ class TvApiClient(
         destinationId: String,
         order: String = "random",
         limit: Int = 50,
+        favoritesOnly: Boolean = false,
     ): List<TvPhotoDto> = withContext(Dispatchers.IO) {
         val clean = baseUrl.trim().trimEnd('/')
         val url = "$clean/api/v1/destinations/$destinationId/photos"
@@ -125,6 +126,11 @@ class TvApiClient(
             .newBuilder()
             .addQueryParameter("order", if (order == "newest") "newest" else "random")
             .addQueryParameter("limit", limit.coerceIn(1, 200).toString())
+            .apply {
+                if (favoritesOnly) {
+                    addQueryParameter("favorites_only", "true")
+                }
+            }
             .build()
         val req = Request.Builder()
             .url(url)

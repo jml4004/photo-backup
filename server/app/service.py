@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import sqlite3
+import subprocess
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -814,9 +816,15 @@ class BackupService:
             self._remove_session_artifacts(session)
         return len(expired)
 
-    # ── History / Listing & TV Photo Slideshow ──────────────────────────────
+    # ── History / Listing & TV/Phone Photo Gallery ──────────────────────────
 
     PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif")
+    VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".3gp", ".m4v")
+
+    @classmethod
+    def _media_type_for_name(cls, filename: str) -> str:
+        lower = filename.lower()
+        return "video" if lower.endswith(cls.VIDEO_EXTENSIONS) else "image"
 
     def list_destination_photos(
         self,
@@ -825,26 +833,48 @@ class BackupService:
         order: str = "random",
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[dict[str, Any]], int]:
+        include_videos: bool = False,
+        media_filter: str = "all",
+        favorites_only: bool = False,
+        year: int | None = None,
+        month: int | None = None,
+        query: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int, list[int]]:
         dest = self.db.get_destination(dest_id)
         if dest is None:
             raise NotFoundError(f"Destination '{dest_id}' not found.")
+
+        if media_filter == "videos":
+            extensions = self.VIDEO_EXTENSIONS
+        elif media_filter == "photos" or not include_videos:
+            extensions = self.PHOTO_EXTENSIONS
+        else:
+            extensions = self.PHOTO_EXTENSIONS + self.VIDEO_EXTENSIONS
 
         norm_order = "newest" if order == "newest" else "random"
         clamped_limit = max(1, min(limit, 200))
         clamped_offset = max(0, offset)
         total_count = self.db.count_photos_for_destination(
-            dest.id, extensions=self.PHOTO_EXTENSIONS
+            dest.id,
+            extensions=extensions,
+            favorites_only=favorites_only,
+            year=year,
+            month=month,
+            query=query,
         )
+        available_years = self.db.list_available_years(dest.id, extensions=extensions)
 
-        # Fetch slightly more when order=random in case a file vanished on disk; exact page for newest
         fetch_limit = clamped_limit if norm_order == "newest" else min(clamped_limit * 2, 400)
         records = self.db.list_photos_for_destination(
             dest.id,
-            extensions=self.PHOTO_EXTENSIONS,
+            extensions=extensions,
             order=norm_order,
             limit=fetch_limit,
             offset=clamped_offset,
+            favorites_only=favorites_only,
+            year=year,
+            month=month,
+            query=query,
         )
 
         photos: list[dict[str, Any]] = []
@@ -858,8 +888,11 @@ class BackupService:
                     "filename": r.original_filename,
                     "relative_path": r.relative_path,
                     "size_bytes": r.size_bytes,
+                    "sha256": r.sha256,
                     "modified_at": r.modified_at,
                     "uploaded_at": r.uploaded_at,
+                    "media_type": self._media_type_for_name(r.original_filename),
+                    "is_favorite": r.is_favorite,
                     "content_url": f"/api/v1/backups/files/{r.id}/content",
                     "thumbnail_url": f"/api/v1/backups/files/{r.id}/thumbnail",
                 }
@@ -867,10 +900,81 @@ class BackupService:
             if len(photos) >= clamped_limit:
                 break
 
-        return photos, total_count
+        return photos, total_count, available_years
+
+    def set_file_favorite(self, file_id: int, is_favorite: bool) -> dict[str, Any]:
+        updated = self.db.set_file_favorite(file_id, is_favorite)
+        if updated is None:
+            raise NotFoundError(f"Backed-up file '{file_id}' not found.")
+        return {
+            "id": updated.id,
+            "is_favorite": updated.is_favorite,
+        }
+
+    def get_file_info(self, file_id: int) -> dict[str, Any]:
+        record, file_path = self.resolve_backed_up_file_path(file_id)
+        media_type = self._media_type_for_name(record.original_filename)
+        width: int | None = None
+        height: int | None = None
+        camera_model: str | None = None
+
+        if media_type == "image":
+            try:
+                from PIL import Image, ImageOps  # type: ignore
+
+                with Image.open(file_path) as img:
+                    exif = img.getexif()
+                    if exif:
+                        make = str(exif.get(271, "")).strip()
+                        model = str(exif.get(272, "")).strip()
+                        combined = f"{make} {model}".strip() if make and make.lower() not in model.lower() else model
+                        camera_model = combined or None
+                    transposed = ImageOps.exif_transpose(img)
+                    width, height = transposed.size
+            except Exception:
+                pass
+
+        return {
+            "id": record.id,
+            "destination_id": record.destination_id,
+            "filename": record.original_filename,
+            "relative_path": record.relative_path,
+            "stored_path": record.stored_path,
+            "size_bytes": record.size_bytes,
+            "sha256": record.sha256,
+            "modified_at": record.modified_at,
+            "uploaded_at": record.uploaded_at,
+            "device_id": record.device_id,
+            "media_type": media_type,
+            "is_favorite": record.is_favorite,
+            "width": width,
+            "height": height,
+            "camera_model": camera_model,
+        }
+
+    def delete_backed_up_file(self, file_id: int) -> None:
+        record, file_path = self.resolve_backed_up_file_path(file_id)
+        file_path.unlink(missing_ok=True)
+        # Clean up any cached thumbnails for this file
+        thumbs_dir = self.config.storage.staging_dir.parent / "thumbs"
+        if thumbs_dir.is_dir():
+            for thumb in thumbs_dir.glob(f"{record.sha256}_*.jpg"):
+                thumb.unlink(missing_ok=True)
+        self.db.delete_file_record(record.id)
+
+    def batch_delete_backed_up_files(self, file_ids: list[int]) -> dict[str, Any]:
+        deleted_ids: list[int] = []
+        errors: list[dict[str, Any]] = []
+        for fid in file_ids:
+            try:
+                self.delete_backed_up_file(fid)
+                deleted_ids.append(fid)
+            except Exception as exc:
+                errors.append({"id": fid, "error": str(exc)})
+        return {"deleted_ids": deleted_ids, "errors": errors}
 
     def get_or_create_thumbnail(self, file_id: int, *, max_size: int = 400) -> tuple[Path, str]:
-        """Generate and cache an EXIF-oriented JPEG thumbnail, falling back to original if Pillow unavailable."""
+        """Generate and cache a JPEG thumbnail (Pillow for images, ffmpeg for videos)."""
         record, source_path = self.resolve_backed_up_file_path(file_id)
         clamped = max(128, min(max_size, 1024))
         thumbs_dir = self.config.storage.staging_dir.parent / "thumbs"
@@ -879,6 +983,40 @@ class BackupService:
 
         if cache_path.is_file() and cache_path.stat().st_size > 0:
             return cache_path, "image/jpeg"
+
+        media_type = self._media_type_for_name(record.original_filename)
+        if media_type == "video":
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if not ffmpeg_bin:
+                raise NotFoundError("Video thumbnail unavailable (ffmpeg not installed on server).")
+            tmp_thumb = thumbs_dir / f".{record.sha256}_{clamped}_{uuid.uuid4().hex}.jpg"
+            try:
+                cmd = [
+                    ffmpeg_bin,
+                    "-y",
+                    "-ss",
+                    "00:00:01",
+                    "-i",
+                    str(source_path),
+                    "-vframes",
+                    "1",
+                    "-vf",
+                    f"scale='min({clamped},iw)':-2",
+                    str(tmp_thumb),
+                ]
+                proc = subprocess.run(cmd, capture_output=True, timeout=15)
+                if proc.returncode != 0 or not tmp_thumb.is_file() or tmp_thumb.stat().st_size == 0:
+                    # Retry at t=0 for very short clips (< 1s)
+                    cmd[3] = "00:00:00"
+                    proc = subprocess.run(cmd, capture_output=True, timeout=15)
+                if proc.returncode == 0 and tmp_thumb.is_file() and tmp_thumb.stat().st_size > 0:
+                    os.replace(tmp_thumb, cache_path)
+                    return cache_path, "image/jpeg"
+            except Exception:
+                pass
+            finally:
+                tmp_thumb.unlink(missing_ok=True)
+            raise NotFoundError("Could not extract video thumbnail.")
 
         try:
             from PIL import Image, ImageOps  # type: ignore
@@ -899,7 +1037,6 @@ class BackupService:
                     raise
             return cache_path, "image/jpeg"
         except Exception:
-            # Graceful fallback to original file if Pillow is unavailable or format unsupported (e.g. HEIC)
             import mimetypes
 
             guessed, _ = mimetypes.guess_type(record.original_filename)

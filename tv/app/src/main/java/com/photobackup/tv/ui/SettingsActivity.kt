@@ -33,6 +33,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnToggleClock: Button
     private lateinit var btnToggleDate: Button
     private lateinit var btnToggleKenBurns: Button
+    private lateinit var btnToggleFavoritesOnly: Button
 
     private val intervalChoices = listOf(10, 20, 30, 60, 120)
     private var currentSettings = TvSettings()
@@ -54,6 +55,7 @@ class SettingsActivity : AppCompatActivity() {
         btnToggleClock = findViewById(R.id.btnToggleClock)
         btnToggleDate = findViewById(R.id.btnToggleDate)
         btnToggleKenBurns = findViewById(R.id.btnToggleKenBurns)
+        btnToggleFavoritesOnly = findViewById(R.id.btnToggleFavoritesOnly)
 
         editServerUrl.setText(currentSettings.serverUrl)
         editApiToken.setText(currentSettings.apiToken)
@@ -110,6 +112,11 @@ class SettingsActivity : AppCompatActivity() {
             currentSettings = currentSettings.copy(kenBurns = !currentSettings.kenBurns)
             refreshOptionButtons()
         }
+
+        btnToggleFavoritesOnly.setOnClickListener {
+            currentSettings = currentSettings.copy(favoritesOnly = !currentSettings.favoritesOnly)
+            refreshOptionButtons()
+        }
     }
 
     override fun onDestroy() {
@@ -134,6 +141,11 @@ class SettingsActivity : AppCompatActivity() {
         btnToggleClock.text = if (currentSettings.showClock) "Clock: ON" else "Clock: OFF"
         btnToggleDate.text = if (currentSettings.showPhotoDate) "Photo Date: ON" else "Photo Date: OFF"
         btnToggleKenBurns.text = if (currentSettings.kenBurns) "Smooth Zoom: ON" else "Smooth Zoom: OFF"
+        btnToggleFavoritesOnly.text = if (currentSettings.favoritesOnly) {
+            "Favorites Only: ON (Starred Photos)"
+        } else {
+            "Favorites Only: OFF (Show All Photos)"
+        }
     }
 
     private fun testConnectionAndPickDestination() {

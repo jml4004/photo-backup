@@ -181,3 +181,22 @@ def test_tv_screensaver_photos_and_content_api(client: TestClient) -> None:
     thumb_resp = client.get(photos[0]["thumbnail_url"], headers=AUTH_HEADERS)
     assert thumb_resp.status_code == 200
     assert thumb_resp.headers["content-type"].startswith("image/")
+
+    fid = photos[0]["id"]
+    fav_resp = client.put(
+        f"/api/v1/backups/files/{fid}/favorite",
+        headers=AUTH_HEADERS,
+        json={"is_favorite": True},
+    )
+    assert fav_resp.status_code == 200
+    assert fav_resp.json()["is_favorite"] is True
+
+    info_resp = client.get(f"/api/v1/backups/files/{fid}/info", headers=AUTH_HEADERS)
+    assert info_resp.status_code == 200
+    assert info_resp.json()["filename"] == "tv_test.jpg"
+    assert info_resp.json()["is_favorite"] is True
+
+    del_resp = client.delete(f"/api/v1/backups/files/{fid}", headers=AUTH_HEADERS)
+    assert del_resp.status_code == 204
+    after_resp = client.get("/api/v1/destinations/pictures/photos", headers=AUTH_HEADERS)
+    assert after_resp.json()["total_count"] == 0

@@ -183,8 +183,11 @@ data class RemotePhotoDto(
     val filename: String,
     @SerialName("relative_path") val relativePath: String = "",
     @SerialName("size_bytes") val sizeBytes: Long = 0,
+    val sha256: String = "",
     @SerialName("modified_at") val modifiedAt: Double? = null,
     @SerialName("uploaded_at") val uploadedAt: String = "",
+    @SerialName("media_type") val mediaType: String = "image",
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
     @SerialName("content_url") val contentUrl: String,
     @SerialName("thumbnail_url") val thumbnailUrl: String = "",
 )
@@ -195,5 +198,46 @@ data class DestinationPhotosResponse(
     @SerialName("total_count") val totalCount: Int = 0,
     val offset: Int = 0,
     val limit: Int = 50,
+    @SerialName("available_years") val availableYears: List<Int> = emptyList(),
     val photos: List<RemotePhotoDto> = emptyList(),
+)
+
+@Serializable
+data class FavoriteRequest(
+    @SerialName("is_favorite") val isFavorite: Boolean,
+)
+
+@Serializable
+data class FavoriteResponse(
+    val id: Long,
+    @SerialName("is_favorite") val isFavorite: Boolean,
+)
+
+@Serializable
+data class BatchDeleteRequest(
+    @SerialName("file_ids") val fileIds: List<Long>,
+)
+
+@Serializable
+data class BatchDeleteResponse(
+    @SerialName("deleted_ids") val deletedIds: List<Long> = emptyList(),
+)
+
+@Serializable
+data class RemoteFileInfoDto(
+    val id: Long,
+    @SerialName("destination_id") val destinationId: String,
+    val filename: String,
+    @SerialName("relative_path") val relativePath: String = "",
+    @SerialName("stored_path") val storedPath: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0,
+    val sha256: String = "",
+    @SerialName("modified_at") val modifiedAt: Double? = null,
+    @SerialName("uploaded_at") val uploadedAt: String = "",
+    @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("media_type") val mediaType: String = "image",
+    @SerialName("is_favorite") val isFavorite: Boolean = false,
+    val width: Int? = null,
+    val height: Int? = null,
+    @SerialName("camera_model") val cameraModel: String? = null,
 )

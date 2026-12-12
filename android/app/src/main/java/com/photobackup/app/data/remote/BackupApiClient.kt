@@ -133,6 +133,12 @@ class BackupApiClient(
         order: String = "newest",
         limit: Int = 60,
         offset: Int = 0,
+        includeVideos: Boolean = true,
+        mediaFilter: String = "all",
+        favoritesOnly: Boolean = false,
+        year: Int? = null,
+        month: Int? = null,
+        query: String? = null,
     ): DestinationPhotosResponse = withContext(Dispatchers.IO) {
         val url = "${baseUrl.trim().trimEnd('/')}/api/v1/destinations/$destinationId/photos"
             .toHttpUrl()
@@ -140,11 +146,66 @@ class BackupApiClient(
             .addQueryParameter("order", if (order == "random") "random" else "newest")
             .addQueryParameter("limit", limit.coerceIn(1, 200).toString())
             .addQueryParameter("offset", offset.coerceAtLeast(0).toString())
+            .addQueryParameter("include_videos", includeVideos.toString())
+            .addQueryParameter("media_filter", mediaFilter)
+            .addQueryParameter("favorites_only", favoritesOnly.toString())
+            .apply {
+                if (year != null) addQueryParameter("year", year.toString())
+                if (month != null) addQueryParameter("month", month.toString())
+                if (!query.isNullOrBlank()) addQueryParameter("query", query.trim())
+            }
             .build()
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${token.trim()}")
             .get()
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun setFileFavorite(
+        baseUrl: String,
+        token: String,
+        fileId: Long,
+        isFavorite: Boolean,
+    ): FavoriteResponse = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(FavoriteRequest(isFavorite)).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/backups/files/$fileId/favorite", token)
+            .put(body)
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun getFileInfo(
+        baseUrl: String,
+        token: String,
+        fileId: Long,
+    ): RemoteFileInfoDto = withContext(Dispatchers.IO) {
+        val req = authedBuilder(baseUrl, "/api/v1/backups/files/$fileId/info", token)
+            .get()
+            .build()
+        executeJson(req)
+    }
+
+    suspend fun deleteRemoteFile(
+        baseUrl: String,
+        token: String,
+        fileId: Long,
+    ) = withContext(Dispatchers.IO) {
+        val req = authedBuilder(baseUrl, "/api/v1/backups/files/$fileId", token)
+            .delete()
+            .build()
+        executeNoContent(req)
+    }
+
+    suspend fun batchDeleteRemoteFiles(
+        baseUrl: String,
+        token: String,
+        fileIds: List<Long>,
+    ): BatchDeleteResponse = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(BatchDeleteRequest(fileIds)).toRequestBody(JSON_MEDIA_TYPE)
+        val req = authedBuilder(baseUrl, "/api/v1/backups/files/batch-delete", token)
+            .post(body)
             .build()
         executeJson(req)
     }

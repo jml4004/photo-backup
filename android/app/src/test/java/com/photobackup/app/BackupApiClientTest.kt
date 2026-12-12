@@ -193,11 +193,28 @@ class BackupApiClientTest {
             order = "newest",
             limit = 60,
             offset = 0,
+            includeVideos = true,
+            mediaFilter = "all",
+            favoritesOnly = false,
+            year = 2026,
+            query = "IMG",
         )
         assertEquals(120, resp.totalCount)
         assertEquals(1, resp.photos.size)
         assertEquals("/api/v1/backups/files/9/thumbnail", resp.photos[0].thumbnailUrl)
         val req = server.takeRequest()
-        assertEquals("/api/v1/destinations/jellyfin-photos/photos?order=newest&limit=60&offset=0", req.path)
+        assertEquals(
+            "/api/v1/destinations/jellyfin-photos/photos?order=newest&limit=60&offset=0&include_videos=true&media_filter=all&favorites_only=false&year=2026&query=IMG",
+            req.path,
+        )
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"id": 9, "is_favorite": true}""")
+        )
+        val fav = api.setFileFavorite(baseUrl, "pb_test", 9L, true)
+        assertTrue(fav.isFavorite)
+        assertEquals("PUT", server.takeRequest().method)
     }
 }

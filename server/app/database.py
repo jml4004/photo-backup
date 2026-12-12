@@ -49,6 +49,7 @@ class BackedUpFileRecord:
     modified_at: float | None
     device_id: str | None
     uploaded_at: str
+    is_favorite: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ CREATE TABLE IF NOT EXISTS backed_up_files (
     modified_at REAL,
     device_id TEXT,
     uploaded_at TEXT NOT NULL,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
     UNIQUE(destination_id, sha256)
 );
 
@@ -144,6 +146,21 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Safe idempotent migration for pre-0.3.0 databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(backed_up_files)").fetchall()
+            }
+            if "is_favorite" not in cols:
+                conn.execute(
+                    "ALTER TABLE backed_up_files ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_files_dest_fav_mod
+                    ON backed_up_files(destination_id, is_favorite, modified_at DESC)
+                """
+            )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -382,6 +399,7 @@ class Database:
             modified_at=row["modified_at"],
             device_id=row["device_id"],
             uploaded_at=row["uploaded_at"],
+            is_favorite=bool(row["is_favorite"]) if "is_favorite" in row.keys() else False,
         )
 
     def get_file_by_hash(self, destination_id: str, sha256: str) -> BackedUpFileRecord | None:
@@ -468,6 +486,63 @@ class Database:
             ).fetchone()
             return self._row_to_file(row) if row else None
 
+    def set_file_favorite(self, file_id: int, is_favorite: bool) -> BackedUpFileRecord | None:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE backed_up_files SET is_favorite = ? WHERE id = ?",
+                (int(is_favorite), file_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM backed_up_files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+            return self._row_to_file(row) if row else None
+
+    def _build_media_filter_sql(
+        self,
+        destination_id: str,
+        *,
+        extensions: tuple[str, ...],
+        favorites_only: bool = False,
+        year: int | None = None,
+        month: int | None = None,
+        query: str | None = None,
+    ) -> tuple[str, list[object]]:
+        clauses: list[str] = ["destination_id = ?"]
+        params: list[object] = [destination_id]
+
+        ext_sql = " OR ".join("LOWER(original_filename) LIKE ?" for _ in extensions)
+        clauses.append(f"({ext_sql})")
+        params.extend(f"%{ext}" for ext in extensions)
+
+        if favorites_only:
+            clauses.append("is_favorite = 1")
+
+        if year is not None:
+            if month is not None:
+                ym_prefix = f"{year:04d}/{month:02d}/%"
+                ym_str = f"{year:04d}-{month:02d}"
+                clauses.append(
+                    "(relative_path LIKE ? OR (modified_at IS NOT NULL AND strftime('%Y-%m', modified_at, 'unixepoch') = ?))"
+                )
+                params.extend([ym_prefix, ym_str])
+            else:
+                y_prefix = f"{year:04d}/%"
+                y_str = f"{year:04d}"
+                clauses.append(
+                    "(relative_path LIKE ? OR (modified_at IS NOT NULL AND strftime('%Y', modified_at, 'unixepoch') = ?))"
+                )
+                params.extend([y_prefix, y_str])
+
+        if query and query.strip():
+            like_q = f"%{query.strip().lower()}%"
+            clauses.append("(LOWER(original_filename) LIKE ? OR LOWER(relative_path) LIKE ?)")
+            params.extend([like_q, like_q])
+
+        return " AND ".join(clauses), params
+
     def list_photos_for_destination(
         self,
         destination_id: str,
@@ -476,14 +551,24 @@ class Database:
         order: str = "random",
         limit: int = 50,
         offset: int = 0,
+        favorites_only: bool = False,
+        year: int | None = None,
+        month: int | None = None,
+        query: str | None = None,
     ) -> list[BackedUpFileRecord]:
-        like_clauses = " OR ".join("LOWER(original_filename) LIKE ?" for _ in extensions)
-        params: list[object] = [destination_id, *[f"%{ext}" for ext in extensions], limit, offset]
+        where_sql, params = self._build_media_filter_sql(
+            destination_id,
+            extensions=extensions,
+            favorites_only=favorites_only,
+            year=year,
+            month=month,
+            query=query,
+        )
         order_sql = "RANDOM()" if order == "random" else "COALESCE(modified_at, 0) DESC, id DESC"
+        params.extend([limit, offset])
         sql = f"""
             SELECT * FROM backed_up_files
-            WHERE destination_id = ?
-              AND ({like_clauses})
+            WHERE {where_sql}
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
         """
@@ -496,17 +581,58 @@ class Database:
         destination_id: str,
         *,
         extensions: tuple[str, ...],
+        favorites_only: bool = False,
+        year: int | None = None,
+        month: int | None = None,
+        query: str | None = None,
     ) -> int:
-        like_clauses = " OR ".join("LOWER(original_filename) LIKE ?" for _ in extensions)
-        params: list[object] = [destination_id, *[f"%{ext}" for ext in extensions]]
-        sql = f"""
-            SELECT COUNT(*) AS cnt FROM backed_up_files
-            WHERE destination_id = ?
-              AND ({like_clauses})
-        """
+        where_sql, params = self._build_media_filter_sql(
+            destination_id,
+            extensions=extensions,
+            favorites_only=favorites_only,
+            year=year,
+            month=month,
+            query=query,
+        )
+        sql = f"SELECT COUNT(*) AS cnt FROM backed_up_files WHERE {where_sql}"
         with self._connect() as conn:
             row = conn.execute(sql, params).fetchone()
             return int(row["cnt"])
+
+    def list_available_years(
+        self,
+        destination_id: str,
+        *,
+        extensions: tuple[str, ...],
+    ) -> list[int]:
+        where_sql, params = self._build_media_filter_sql(
+            destination_id, extensions=extensions
+        )
+        sql = f"""
+            SELECT DISTINCT
+                CASE
+                    WHEN modified_at IS NOT NULL AND modified_at > 0
+                        THEN CAST(strftime('%Y', modified_at, 'unixepoch') AS INTEGER)
+                    ELSE NULL
+                END AS yr,
+                relative_path
+            FROM backed_up_files
+            WHERE {where_sql}
+        """
+        years: set[int] = set()
+        with self._connect() as conn:
+            for row in conn.execute(sql, params).fetchall():
+                yr = row["yr"]
+                if isinstance(yr, int) and 1990 <= yr <= 2099:
+                    years.add(yr)
+                else:
+                    rel = str(row["relative_path"] or "")
+                    first_seg = rel.split("/", 1)[0]
+                    if len(first_seg) == 4 and first_seg.isdigit():
+                        parsed = int(first_seg)
+                        if 1990 <= parsed <= 2099:
+                            years.add(parsed)
+        return sorted(years, reverse=True)
 
     def list_files(
         self,
